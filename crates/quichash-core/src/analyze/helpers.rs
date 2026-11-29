@@ -40,19 +40,19 @@ pub(crate) fn read_database_with_sizes(
 pub(crate) fn read_hashdeep_with_sizes(
     path: &Path,
 ) -> Result<HashMap<PathBuf, EntryWithSize>, HashUtilityError> {
-    use std::io::BufRead;
+    use crate::database::path_codec::{self, RawLine};
 
-    let reader = crate::database::compression::open_database_reader(path)?;
+    let mut reader = crate::database::compression::open_database_reader(path)?;
 
     let mut entries = HashMap::new();
     let mut algorithms: Vec<String> = Vec::new();
+    let mut buffer = Vec::new();
 
-    for line_result in reader.lines() {
-        let line = line_result.map_err(|e| {
-            HashUtilityError::from_io_error(e, "reading database", Some(path.to_path_buf()))
-        })?;
-
-        let trimmed = line.trim();
+    while path_codec::read_line_bytes(&mut reader, &mut buffer).map_err(|e| {
+        HashUtilityError::from_io_error(e, "reading database", Some(path.to_path_buf()))
+    })? {
+        let line = RawLine::new(&buffer);
+        let trimmed = line.text().trim();
 
         // Skip empty lines and comments
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -96,9 +96,8 @@ pub(crate) fn read_hashdeep_with_sizes(
             .cloned()
             .unwrap_or_else(|| infer_algorithm_from_hash(hash));
 
-        let file_path = crate::path_utils::parse_database_path(&record.filename);
         entries.insert(
-            file_path,
+            record.path,
             EntryWithSize {
                 hash: hash.clone(),
                 algorithm,

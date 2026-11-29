@@ -1,4 +1,5 @@
 use super::*;
+use crate::path_utils::display_path;
 
 /// Format bytes as human-readable size
 pub(crate) fn format_size(bytes: u64) -> String {
@@ -42,7 +43,7 @@ impl CompareReport {
         if !self.changed_files.is_empty() {
             println!("\nChanged Files:");
             for changed in &self.changed_files {
-                println!("  {}", changed.path.display());
+                println!("  {}", display_path(&changed.path));
                 println!("    DB1: {}", changed.hash_db1);
                 println!("    DB2: {}", changed.hash_db2);
             }
@@ -54,8 +55,8 @@ impl CompareReport {
             for moved in &self.moved_files {
                 println!(
                     "  {} -> {}",
-                    moved.from_path.display(),
-                    moved.to_path.display()
+                    display_path(&moved.from_path),
+                    display_path(&moved.to_path)
                 );
             }
         }
@@ -64,7 +65,7 @@ impl CompareReport {
         if !self.removed_files.is_empty() {
             println!("\nRemoved Files (in DB1 but not DB2):");
             for path in &self.removed_files {
-                println!("  {}", path.display());
+                println!("  {}", display_path(path));
             }
         }
 
@@ -72,7 +73,7 @@ impl CompareReport {
         if !self.added_files.is_empty() {
             println!("\nAdded Files (in DB2 but not DB1):");
             for path in &self.added_files {
-                println!("  {}", path.display());
+                println!("  {}", display_path(path));
             }
         }
 
@@ -82,7 +83,7 @@ impl CompareReport {
             for group in &self.duplicates_db1 {
                 println!("  Hash: {} ({} files)", group.hash, group.count);
                 for path in &group.paths {
-                    println!("    {}", path.display());
+                    println!("    {}", display_path(path));
                 }
             }
         }
@@ -93,7 +94,7 @@ impl CompareReport {
             for group in &self.duplicates_db2 {
                 println!("  Hash: {} ({} files)", group.hash, group.count);
                 for path in &group.paths {
-                    println!("    {}", path.display());
+                    println!("    {}", display_path(path));
                 }
             }
         }
@@ -149,7 +150,7 @@ impl CompareReport {
         if !self.changed_files.is_empty() {
             output.push_str("\nChanged Files:\n");
             for changed in &self.changed_files {
-                output.push_str(&format!("  {}\n", changed.path.display()));
+                output.push_str(&format!("  {}\n", display_path(&changed.path)));
                 output.push_str(&format!("    DB1: {}\n", changed.hash_db1));
                 output.push_str(&format!("    DB2: {}\n", changed.hash_db2));
             }
@@ -161,8 +162,8 @@ impl CompareReport {
             for moved in &self.moved_files {
                 output.push_str(&format!(
                     "  {} -> {}\n",
-                    moved.from_path.display(),
-                    moved.to_path.display()
+                    display_path(&moved.from_path),
+                    display_path(&moved.to_path)
                 ));
             }
         }
@@ -171,7 +172,7 @@ impl CompareReport {
         if !self.removed_files.is_empty() {
             output.push_str("\nRemoved Files (in DB1 but not DB2):\n");
             for path in &self.removed_files {
-                output.push_str(&format!("  {}\n", path.display()));
+                output.push_str(&format!("  {}\n", display_path(path)));
             }
         }
 
@@ -179,7 +180,7 @@ impl CompareReport {
         if !self.added_files.is_empty() {
             output.push_str("\nAdded Files (in DB2 but not DB1):\n");
             for path in &self.added_files {
-                output.push_str(&format!("  {}\n", path.display()));
+                output.push_str(&format!("  {}\n", display_path(path)));
             }
         }
 
@@ -236,7 +237,7 @@ impl CompareReport {
             for changed in &self.changed_files {
                 output.push_str(&format!(
                     "  {}\n    Known hash:    {}\n    Computed hash: {}\n",
-                    changed.path.display(),
+                    display_path(&changed.path),
                     changed.hash_db1,
                     changed.hash_db2
                 ));
@@ -249,8 +250,8 @@ impl CompareReport {
             for moved in &self.moved_files {
                 output.push_str(&format!(
                     "  {}: Moved from {}\n",
-                    moved.to_path.display(),
-                    moved.from_path.display()
+                    display_path(&moved.to_path),
+                    display_path(&moved.from_path)
                 ));
             }
         }
@@ -258,14 +259,14 @@ impl CompareReport {
         if !self.added_files.is_empty() {
             output.push_str("\nNew files:\n");
             for path in &self.added_files {
-                output.push_str(&format!("  {}\n", path.display()));
+                output.push_str(&format!("  {}\n", display_path(path)));
             }
         }
 
         if !self.removed_files.is_empty() {
             output.push_str("\nKnown files not found:\n");
             for path in &self.removed_files {
-                output.push_str(&format!("  {}\n", path.display()));
+                output.push_str(&format!("  {}\n", display_path(path)));
             }
         }
 
@@ -362,7 +363,7 @@ impl CompareReport {
                 .changed_files
                 .iter()
                 .map(|cf| ChangedFileJson {
-                    path: cf.path.display().to_string(),
+                    path: display_path(&cf.path).to_string(),
                     hash_db1: cf.hash_db1.clone(),
                     hash_db2: cf.hash_db2.clone(),
                 })
@@ -371,20 +372,20 @@ impl CompareReport {
                 .moved_files
                 .iter()
                 .map(|mf| MovedFileJson {
-                    from_path: mf.from_path.display().to_string(),
-                    to_path: mf.to_path.display().to_string(),
+                    from_path: display_path(&mf.from_path).to_string(),
+                    to_path: display_path(&mf.to_path).to_string(),
                     hash: mf.hash.clone(),
                 })
                 .collect(),
             removed_files: self
                 .removed_files
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|p| display_path(p).to_string())
                 .collect(),
             added_files: self
                 .added_files
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|p| display_path(p).to_string())
                 .collect(),
         };
 

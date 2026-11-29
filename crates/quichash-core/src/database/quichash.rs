@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 
 use crate::error::HashUtilityError;
 use crate::hash::{Algorithm, DigestValue, HashMode};
-use crate::path_utils;
 
 use super::DatabaseEntry;
+use super::path_codec::{self, RawLine};
 
 /// Write a single hash entry to the output writer
 /// Format: `<hash>  <algorithm>  <fast_mode>  <filepath>` (two spaces between fields)
+///
+/// A path that is not valid UTF-8 or contains a line break is escaped, and
+/// the row is then prefixed with `\`; see the `path_codec` module.
 pub fn write_entry(
     writer: &mut impl Write,
     hash: &str,
@@ -18,13 +21,11 @@ pub fn write_entry(
     path: &Path,
 ) -> io::Result<()> {
     let fast_str = if fast_mode { "fast" } else { "normal" };
+    let (path_field, escaped) = path_codec::encode_quichash_path(path);
+    let marker = if escaped { "\\" } else { "" };
     writeln!(
         writer,
-        "{}  {}  {}  {}",
-        hash,
-        algorithm,
-        fast_str,
-        path.display()
+        "{marker}{hash}  {algorithm}  {fast_str}  {path_field}"
     )
 }
 
@@ -33,19 +34,14 @@ pub(crate) fn read_standard_database_from(
     path: &Path,
 ) -> Result<HashMap<PathBuf, DatabaseEntry>, HashUtilityError> {
     let mut database = HashMap::new();
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     let mut line_num = 0;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).map_err(|error| {
-            HashUtilityError::from_io_error(error, "reading database", Some(path.to_owned()))
-        })? == 0
-        {
-            break;
-        }
+    while path_codec::read_line_bytes(&mut reader, &mut buffer).map_err(|error| {
+        HashUtilityError::from_io_error(error, "reading database", Some(path.to_owned()))
+    })? {
         line_num += 1;
-        let record = line.strip_suffix('\n').unwrap_or(&line);
-        let record = record.strip_suffix('\r').unwrap_or(record);
+        let line = RawLine::new(&buffer);
+        let record = line.text();
 
         // Skip empty lines
         if record.trim().is_empty() {
@@ -53,7 +49,7 @@ pub(crate) fn read_standard_database_from(
         }
 
         // Parse line: split on two spaces
-        match parse_line(record) {
+        match parse_row(&line).ok() {
             Some((hash, algorithm, fast_mode, file_path)) => {
                 database.insert(
                     file_path,
@@ -85,39 +81,56 @@ pub(crate) fn read_standard_database_from(
 /// Handles both forward and backward slashes in paths
 /// Note: Filenames may contain two spaces, so we only split on the first 3 delimiters
 pub(crate) fn parse_line(line: &str) -> Option<(String, String, bool, PathBuf)> {
+    parse_row(&RawLine::new(line.as_bytes())).ok()
+}
+
+const EXPECTED_ROW: &str = "expected '<hash>  <algorithm>  <mode>  <path>'";
+
+/// Parse one QuicHash row, restoring the exact path bytes.
+///
+/// A row that starts with `\` has an escaped path field. Otherwise the path
+/// is taken verbatim, including any bytes that are not valid UTF-8.
+fn parse_row(line: &RawLine<'_>) -> Result<(String, String, bool, PathBuf), String> {
+    let (escaped, text) = match line.text().strip_prefix('\\') {
+        Some(rest) => (true, rest),
+        None => (false, line.text()),
+    };
     // Split on two spaces, but only for the first 3 fields
     // The rest is the filename (which may contain two spaces)
-    let mut parts = line.splitn(4, "  ");
-    if let (Some(hash), Some(algorithm), Some(fast_mode_str), Some(path_str)) =
+    let mut parts = text.splitn(4, "  ");
+    let (Some(hash), Some(algorithm), Some(fast_mode_str), Some(path_str)) =
         (parts.next(), parts.next(), parts.next(), parts.next())
-    {
-        let hash = hash.trim();
-        let algorithm = algorithm.trim();
-        let fast_mode_str = fast_mode_str.trim();
+    else {
+        return Err(EXPECTED_ROW.to_owned());
+    };
+    let hash = hash.trim();
+    let algorithm = algorithm.trim();
 
-        // Parse fast_mode
-        let fast_mode = match fast_mode_str {
-            "fast" => true,
-            "normal" => false,
-            _ => return None, // Invalid fast_mode value
-        };
+    // Parse fast_mode
+    let fast_mode = match fast_mode_str.trim() {
+        "fast" => true,
+        "normal" => false,
+        _ => return Err(EXPECTED_ROW.to_owned()), // Invalid fast_mode value
+    };
 
-        // Validate that all fields are not empty
-        if !hash.is_empty() && !algorithm.is_empty() && !path_str.is_empty() {
-            // Use path_utils to parse the path with proper separator handling
-            let path = path_utils::parse_database_path(path_str);
-            return Some((hash.to_string(), algorithm.to_string(), fast_mode, path));
-        }
+    // Validate that all fields are not empty
+    if hash.is_empty() || algorithm.is_empty() || path_str.is_empty() {
+        return Err(EXPECTED_ROW.to_owned());
     }
 
-    None
+    let path_bytes = line.trailing_bytes(path_str);
+    let path = if escaped {
+        path_codec::decode_quichash_path(path_bytes)?
+    } else {
+        path_codec::path_from_bytes(path_bytes)
+    };
+    Ok((hash.to_string(), algorithm.to_string(), fast_mode, path))
 }
 
 pub(crate) fn parse_manifest_standard(
-    line: &str,
+    line: &RawLine<'_>,
 ) -> Result<(PathBuf, u64, HashMode, Vec<DigestValue>), String> {
-    let (hash, algorithm, fast, path) = parse_line(line)
-        .ok_or_else(|| "expected '<hash>  <algorithm>  <mode>  <path>'".to_owned())?;
+    let (hash, algorithm, fast, path) = parse_row(line)?;
     let algorithm = algorithm
         .parse::<Algorithm>()
         .map_err(|error| error.to_string())?;

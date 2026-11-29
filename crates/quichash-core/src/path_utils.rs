@@ -20,6 +20,15 @@ pub fn normalize_path_string(path_str: &str) -> String {
     }
 }
 
+/// Render a path for reports and terminal output.
+///
+/// Valid UTF-8 is returned unchanged. Bytes that are not valid UTF-8 are shown
+/// as `\xHH` instead of U+FFFD, so names that differ only in those bytes stay
+/// distinguishable.
+pub fn display_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    crate::database::path_codec::display_path(path)
+}
+
 /// Parse a path from a database entry, handling mixed separators
 /// Returns a PathBuf with normalized separators
 pub fn parse_database_path(path_str: &str) -> PathBuf {

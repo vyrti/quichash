@@ -39,12 +39,14 @@ pub(crate) fn verification_checksum_algorithm(
         return Ok(Some(algorithm));
     }
 
-    let reader = super::compression::open_database_reader(path)?;
-    for line_result in reader.lines() {
-        let line = line_result.map_err(|error| {
-            HashUtilityError::from_io_error(error, "reading checksum file", Some(path.to_owned()))
-        })?;
-        let trimmed = line.trim();
+    let mut reader = super::compression::open_database_reader(path)?;
+    let mut buffer = Vec::new();
+    // Read bytes: a QuicHash or hashdeep row may hold a non-UTF-8 file name.
+    while super::path_codec::read_line_bytes(&mut reader, &mut buffer).map_err(|error| {
+        HashUtilityError::from_io_error(error, "reading checksum file", Some(path.to_owned()))
+    })? {
+        let line = super::path_codec::RawLine::new(&buffer);
+        let trimmed = line.text().trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }

@@ -14,6 +14,7 @@ pub(crate) mod checksum;
 pub(crate) mod compression;
 pub(crate) mod hashdeep;
 pub(crate) mod manifest_io;
+pub(crate) mod path_codec;
 pub(crate) mod quichash;
 
 pub(crate) use hashdeep::HashdeepRecord;
@@ -181,9 +182,9 @@ impl DatabaseHandler {
     }
 
     pub(crate) fn parse_hashdeep_record(
-        line: &str,
+        line: &path_codec::RawLine<'_>,
         expected_hash_count: Option<usize>,
     ) -> Option<HashdeepRecord> {
-        hashdeep::parse_hashdeep_record(line, expected_hash_count)
+        hashdeep::parse_hashdeep_record_raw(line, expected_hash_count)
     }
 }
