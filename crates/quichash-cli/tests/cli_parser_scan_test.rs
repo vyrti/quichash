@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[test]
 fn test_parse_scan_command() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",
@@ -43,7 +43,7 @@ fn test_parse_scan_command() {
 #[test]
 fn test_parse_scan_command_with_hdd() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",
@@ -82,7 +82,7 @@ fn test_parse_scan_command_with_hdd() {
 #[test]
 fn test_parse_scan_command_long_flags() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "--directory",
         "/path/to/dir",
@@ -121,7 +121,7 @@ fn test_parse_scan_command_long_flags() {
 #[test]
 fn test_parse_scan_missing_database() {
     // Scan command requires -b flag
-    let args = vec!["hash", "scan", "-d", "/path/to/dir", "-a", "sha256"];
+    let args = vec!["quichash", "scan", "-d", "/path/to/dir", "-a", "sha256"];
     let result = Cli::try_parse_from(args);
 
     assert!(result.is_err());
@@ -129,7 +129,7 @@ fn test_parse_scan_missing_database() {
 
 #[test]
 fn test_scan_command_default_algorithm() {
-    let args = vec!["hash", "scan", "-d", "/path/to/dir", "-b", "hashes.txt"];
+    let args = vec!["quichash", "scan", "-d", "/path/to/dir", "-b", "hashes.txt"];
     let cli = Cli::try_parse_from(args).unwrap();
 
     match cli.command {
@@ -154,7 +154,7 @@ fn test_scan_command_default_algorithm() {
 #[test]
 fn test_parse_scan_command_with_fast_mode() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",
@@ -193,7 +193,7 @@ fn test_parse_scan_command_with_fast_mode() {
 #[test]
 fn test_parse_scan_command_with_fast_mode_long_flag() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",
@@ -232,7 +232,7 @@ fn test_parse_scan_command_with_fast_mode_long_flag() {
 #[test]
 fn test_parse_scan_command_with_hdd_and_fast() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",
@@ -272,7 +272,7 @@ fn test_parse_scan_command_with_hdd_and_fast() {
 #[test]
 fn test_parse_scan_command_with_compress() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",
@@ -311,7 +311,7 @@ fn test_parse_scan_command_with_compress() {
 #[test]
 fn test_parse_scan_command_with_all_flags() {
     let args = vec![
-        "hash",
+        "quichash",
         "scan",
         "-d",
         "/path/to/dir",

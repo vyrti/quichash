@@ -5,7 +5,7 @@ use serde_json::Value;
 use tempfile::tempdir;
 
 fn hash_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hash")
+    env!("CARGO_BIN_EXE_quichash")
 }
 
 fn assert_success(output: &std::process::Output) {

@@ -21,7 +21,7 @@ pub fn write_hashdeep_header(writer: &mut impl Write, algorithms: &[String]) -> 
     writeln!(writer, "%%%% HASHDEEP-1.0")?;
     writeln!(writer, "%%%% size,{},filename", algorithms.join(","))?;
     writeln!(writer, "## Invoked from: hash utility")?;
-    writeln!(writer, "## $ hash scan --format hashdeep")?;
+    writeln!(writer, "## $ quichash scan --format hashdeep")?;
     writeln!(writer, "##")?;
     Ok(())
 }

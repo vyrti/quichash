@@ -3,7 +3,7 @@
 High-performance cryptographic hash utility with SIMD optimization.
 
 The repository is a Cargo workspace containing the reusable `quichash-core`
-library and the `quichash` CLI package, which installs the `hash` executable.
+library and the `quichash` CLI package, which installs the `quichash` executable.
 
 ## Features
 
@@ -29,6 +29,18 @@ library and the `quichash` CLI package, which installs the `hash` executable.
 ```bash
 cargo install quichash
 ```
+
+> **Note:** The executable is named `quichash`. Releases up to 0.1.2 installed it
+> as `hash`, which is shadowed by the `hash` builtin of POSIX shells (bash, zsh,
+> …). Update any scripts or aliases that call `hash`.
+
+Prebuilt Linux binaries from the releases page:
+
+| Asset | Minimum glibc | Oldest tested distro |
+|-------|---------------|----------------------|
+| `linux-x86_64`, `linux-arm64` | 2.17 | CentOS/RHEL 7 |
+| `linux-armv7` | 2.23 | Ubuntu 16.04 (Debian 9 / Raspbian Stretch and later also work) |
+| `linux-musl-x86_64`, `linux-musl-arm64` | none (fully static) | any Linux |
 
 Or build from source:
 
@@ -66,31 +78,31 @@ formats, verification, progress, cancellation, errors, and compatibility APIs.
 
 ```bash
 # Hash a file (uses blake3 by default)
-hash myfile.txt
+quichash myfile.txt
 
 # Hash text
-hash --text "hello world"
+quichash --text "hello world"
 
 # Hash from stdin
-cat myfile.txt | hash
+cat myfile.txt | quichash
 
 # Scan directory (parallel by default)
-hash scan -d ./my_dir -b hashes       # creates hashes.qh
+quichash scan -d ./my_dir -b hashes       # creates hashes.qh
 
 # Scan on old HDD (sequential)
-hash scan -d ./my_dir -b hashes --hdd
+quichash scan -d ./my_dir -b hashes --hdd
 
 # Verify
-hash verify -b hashes.qh -d ./my_dir
+quichash verify -b hashes.qh -d ./my_dir
 
 # Verify a conventional checksum file (algorithm inferred from extension)
-hash verify -b checks.sha256 -d ./my_dir
+quichash verify -b checks.sha256 -d ./my_dir
 
 # Analyze database
-hash analyze -d hashes.qh
+quichash analyze -d hashes.qh
 
 # List algorithms
-hash list
+quichash list
 ```
 
 ## Usage
@@ -98,12 +110,12 @@ hash list
 ### Hash Files
 
 ```bash
-hash myfile.txt                              # Uses blake3 by default
-hash myfile.txt -a sha256                    # Specify algorithm
-hash myfile.txt -a sha256 -a blake3          # Multiple algorithms
-hash largefile.iso -f                        # Fast mode
-hash myfile.txt -b output.txt                # Save to file
-hash myfile.txt --json                       # JSON output
+quichash myfile.txt                              # Uses blake3 by default
+quichash myfile.txt -a sha256                    # Specify algorithm
+quichash myfile.txt -a sha256 -a blake3          # Multiple algorithms
+quichash largefile.iso -f                        # Fast mode
+quichash myfile.txt -b output.txt                # Save to file
+quichash myfile.txt --json                       # JSON output
 ```
 
 ### Wildcard Patterns
@@ -111,28 +123,28 @@ hash myfile.txt --json                       # JSON output
 Hash multiple files using wildcard patterns:
 
 ```bash
-hash "*.txt" -a sha256                       # All .txt files
-hash "file?.bin" -a sha256                   # file1.bin, fileA.bin, etc.
-hash "[abc]*.jpg" -a sha256                  # Files starting with a, b, or c
-hash "img202405*.jpg" -a sha256              # All images from May 2024
+quichash "*.txt" -a sha256                       # All .txt files
+quichash "file?.bin" -a sha256                   # file1.bin, fileA.bin, etc.
+quichash "[abc]*.jpg" -a sha256                  # Files starting with a, b, or c
+quichash "img202405*.jpg" -a sha256              # All images from May 2024
 ```
 
 Patterns work with all commands:
 
 ```bash
-hash scan -d "data/*/hashes" -a sha256 -b output       # Creates output.qh
-hash verify -b "*.qh" -d "data/*" --json               # Multiple databases/dirs
+quichash scan -d "data/*/hashes" -a sha256 -b output       # Creates output.qh
+quichash verify -b "*.qh" -d "data/*" --json               # Multiple databases/dirs
 ```
 
 ### Hash Text or Stdin
 # Custom algorithm
-hash myfile.txt -a sha256
+quichash myfile.txt -a sha256
 
 # Write output to file
-hash myfile.txt -b hash.txt
+quichash myfile.txt -b hash.txt
 
 # JSON output
-hash myfile.txt --json
+quichash myfile.txt --json
 ```
 
 ### Supported Algorithms
@@ -160,23 +172,23 @@ hash myfile.txt --json
 Recursively hashes all files in a directory:
 
 ```bash
-hash scan -d /path/to/dir -b hashes                            # Basic; creates hashes.qh
-hash scan -d /path/to/dir -b hashes --hdd                      # Sequential for old HDDs
-hash scan -d /path/to/dir -a sha256 -b hashes                  # Custom algorithm
-hash scan -d /path/to/dir -b hashes -f                         # Fast mode
-hash scan -d /path/to/dir -b hashes -f --hdd                   # Fast mode, sequential
-hash scan -d /path/to/dir -b hashes --compress                 # Creates hashes.qh.zst
-hash scan -d /path/to/dir -b hashes --format hashdeep          # Creates hashes.hashdeep
+quichash scan -d /path/to/dir -b hashes                            # Basic; creates hashes.qh
+quichash scan -d /path/to/dir -b hashes --hdd                      # Sequential for old HDDs
+quichash scan -d /path/to/dir -a sha256 -b hashes                  # Custom algorithm
+quichash scan -d /path/to/dir -b hashes -f                         # Fast mode
+quichash scan -d /path/to/dir -b hashes -f --hdd                   # Fast mode, sequential
+quichash scan -d /path/to/dir -b hashes --compress                 # Creates hashes.qh.zst
+quichash scan -d /path/to/dir -b hashes --format hashdeep          # Creates hashes.hashdeep
 ```
 
 ### Verify Directory
 
 ```bash
-hash verify -b hashes.qh -d /path/to/dir                      # Parallel (default)
-hash verify -b hashes.qh -d /path/to/dir --hdd                # Sequential for old HDDs
-hash verify -b hashes.qh -d /path/to/dir --json               # JSON output
-hash verify -b checks.md5 -d /path/to/dir                     # GNU/generic checksum rows
-hash verify -b checks.blake3.zst -d /path/to/dir              # Compressed checksum file
+quichash verify -b hashes.qh -d /path/to/dir                      # Parallel (default)
+quichash verify -b hashes.qh -d /path/to/dir --hdd                # Sequential for old HDDs
+quichash verify -b hashes.qh -d /path/to/dir --json               # JSON output
+quichash verify -b checks.md5 -d /path/to/dir                     # GNU/generic checksum rows
+quichash verify -b checks.blake3.zst -d /path/to/dir              # Compressed checksum file
 ```
 
 Verification accepts strict two-column checksum files in GNU text
@@ -200,10 +212,10 @@ The verification engine uses parallel processing by default for significantly fa
 
 ```bash
 # Parallel verification (default, 2-4x faster)
-hash verify -b hashes.qh -d /path/to/dir
+quichash verify -b hashes.qh -d /path/to/dir
 
 # Sequential verification (for old HDDs)
-hash verify -b hashes.qh -d /path/to/dir --hdd
+quichash verify -b hashes.qh -d /path/to/dir --hdd
 ```
 
 **Performance improvements:**
@@ -225,9 +237,9 @@ hash verify -b hashes.qh -d /path/to/dir --hdd
 - When minimizing system load
 
 ```bash
-hash verify -b hashes.qh -d /path/to/dir              # Verify
-hash verify -b hashes.qh.zst -d /path/to/dir          # Compressed
-hash verify -b hashes.qh -d /path/to/dir --json       # JSON
+quichash verify -b hashes.qh -d /path/to/dir              # Verify
+quichash verify -b hashes.qh.zst -d /path/to/dir          # Compressed
+quichash verify -b hashes.qh -d /path/to/dir --json       # JSON
 ```
 
 Output shows: Matches, Mismatches, Missing files, New files
@@ -237,12 +249,12 @@ Output shows: Matches, Mismatches, Missing files, New files
 Compare two hash databases to identify changes, moves, and differences:
 
 ```bash
-hash compare db1.qh db2.qh                            # Compare two databases
-hash compare db1.qh db2.qh -b report.txt              # Save report to file
-hash compare db1.qh db2.qh --format json              # JSON output
-hash compare db1.qh db2.qh --format hashdeep          # Hashdeep audit format
-hash compare db1.qh.zst db2.qh.zst                    # Compare compressed databases
-hash compare db1.qh db2.qh.zst                        # Mix compressed and plain
+quichash compare db1.qh db2.qh                            # Compare two databases
+quichash compare db1.qh db2.qh -b report.txt              # Save report to file
+quichash compare db1.qh db2.qh --format json              # JSON output
+quichash compare db1.qh db2.qh --format hashdeep          # Hashdeep audit format
+quichash compare db1.qh.zst db2.qh.zst                    # Compare compressed databases
+quichash compare db1.qh db2.qh.zst                        # Mix compressed and plain
 ```
 
 Output shows:
@@ -257,10 +269,10 @@ Output shows:
 Analyze a hash database to view statistics, duplicates, and potential space savings:
 
 ```bash
-hash analyze -d hashes.qh                             # Analyze database
-hash analyze -d hashes.qh --json                      # JSON output
-hash analyze -d hashes.qh -b report.txt               # Save report to file
-hash analyze -d hashes.qh.zst                         # Analyze compressed database
+quichash analyze -d hashes.qh                             # Analyze database
+quichash analyze -d hashes.qh --json                      # JSON output
+quichash analyze -d hashes.qh -b report.txt               # Save report to file
+quichash analyze -d hashes.qh.zst                         # Analyze compressed database
 ```
 
 Output shows:
@@ -274,10 +286,10 @@ Output shows:
 Find and report duplicate files based on hash comparison:
 
 ```bash
-hash dedup -d /path/to/dir                # Find duplicates (dry-run)
-hash dedup -d /path/to/dir -b report.txt  # Save report to file
-hash dedup -d /path/to/dir -f             # Fast mode
-hash dedup -d /path/to/dir --json         # JSON output
+quichash dedup -d /path/to/dir                # Find duplicates (dry-run)
+quichash dedup -d /path/to/dir -b report.txt  # Save report to file
+quichash dedup -d /path/to/dir -f             # Fast mode
+quichash dedup -d /path/to/dir --json         # JSON output
 ```
 
 Output shows duplicate groups with file paths and sizes.
@@ -285,10 +297,10 @@ Output shows duplicate groups with file paths and sizes.
 ### Benchmark & List
 
 ```bash
-hash benchmark                    # Benchmark all algorithms
-hash benchmark -s 500             # Custom data size
-hash list                         # List algorithms
-hash list --json                  # JSON output
+quichash benchmark                    # Benchmark all algorithms
+quichash benchmark -s 500             # Custom data size
+quichash list                         # List algorithms
+quichash list --json                  # JSON output
 ```
 
 ## Command-Line Options
@@ -341,7 +353,7 @@ For directory-scanning commands such as `scan` and `dedup`, QuicHash looks for
 `.hashignore` in the directory you pass with `-d/--directory` and then in that
 directory's parent directories. It does not use the current working directory
 unless that is the scanned directory, it does not use the directory containing
-the `hash` binary, and it does not look for additional `.hashignore` files in
+the `quichash` binary, and it does not look for additional `.hashignore` files in
 subdirectories while walking the tree.
 
 Example: if you scan `/path/to/dir`, QuicHash reads `/path/to/dir/.hashignore`
@@ -357,7 +369,7 @@ node_modules/
 !important.log
 EOF
 
-hash scan -d /path/to/dir -a sha256 -b hashes
+quichash scan -d /path/to/dir -a sha256 -b hashes
 ```
 
 Patterns: `*.ext`, `dir/`, `!pattern`, `#comments`, `**/*.ext`
@@ -415,44 +427,44 @@ Samples 300MB (first/middle/last 100MB) instead of entire file.
 
 ```bash
 # Verify downloaded file
-hash downloaded-file.iso -a sha256
+quichash downloaded-file.iso -a sha256
 
 # Backup verification (parallel by default)
-hash scan -d /data -b backup
-hash verify -b backup.qh -d /data
+quichash scan -d /data -b backup
+quichash verify -b backup.qh -d /data
 
 # Backup on old HDD (sequential processing)
-hash scan -d /data -b backup --hdd
-hash verify -b backup.qh -d /data
+quichash scan -d /data -b backup --hdd
+quichash verify -b backup.qh -d /data
 
 # Monitor changes
-hash scan -d /etc/config -b baseline
-hash verify -b baseline.qh -d /etc/config
+quichash scan -d /etc/config -b baseline
+quichash verify -b baseline.qh -d /etc/config
 
 # Compare two snapshots
-hash scan -d /data -b snapshot1
+quichash scan -d /data -b snapshot1
 # ... time passes ...
-hash scan -d /data -b snapshot2
-hash compare snapshot1.qh snapshot2.qh -b changes.txt
+quichash scan -d /data -b snapshot2
+quichash compare snapshot1.qh snapshot2.qh -b changes.txt
 
 # Analyze database for duplicates and stats
-hash analyze -d media.qh                          # View stats and duplicates
-hash analyze -d media.qh --json                   # JSON output for automation
+quichash analyze -d media.qh                          # View stats and duplicates
+quichash analyze -d media.qh --json                   # JSON output for automation
 
 # Find duplicates in directory
-hash dedup -d /media                              # Quick duplicate scan
+quichash dedup -d /media                              # Quick duplicate scan
 
 # Forensic analysis
-hash scan -d /evidence -a sha3-256 -b evidence
-hash scan -d /evidence -a sha256 -b evidence --format hashdeep
+quichash scan -d /evidence -a sha3-256 -b evidence
+quichash scan -d /evidence -a sha256 -b evidence --format hashdeep
 
 # Quick checksums (blake3 is default)
-hash large-backup.tar.gz -f
-hash scan -d /backups -b checksums -f
+quichash large-backup.tar.gz -f
+quichash scan -d /backups -b checksums -f
 
 # Automation
-hash verify -b hashes.qh -d /data --json | jq '.report.mismatches'
-hash compare db1.qh db2.qh --format json | jq '.summary'
+quichash verify -b hashes.qh -d /data --json | jq '.report.mismatches'
+quichash compare db1.qh db2.qh --format json | jq '.summary'
 ```
 
 ## Algorithm Selection
@@ -483,12 +495,12 @@ Supported patterns:
 
 **Examples:**
 ```bash
-hash "*.txt" -a sha256                       # All .txt files in current dir
-hash "data/*.bin" -a sha256                  # All .bin files in data/
-hash "file?.txt" -a sha256                   # file1.txt, fileA.txt, etc.
-hash "[abc]*.jpg" -a sha256                  # Files starting with a, b, or c
-hash scan -d "backup/*/data" -a sha256 -b hashes  # Multiple directories
-hash verify -b "*.qh" -d "data/*"             # All .qh files against all data dirs
+quichash "*.txt" -a sha256                       # All .txt files in current dir
+quichash "data/*.bin" -a sha256                  # All .bin files in data/
+quichash "file?.txt" -a sha256                   # file1.txt, fileA.txt, etc.
+quichash "[abc]*.jpg" -a sha256                  # Files starting with a, b, or c
+quichash scan -d "backup/*/data" -a sha256 -b hashes  # Multiple directories
+quichash verify -b "*.qh" -d "data/*"             # All .qh files against all data dirs
 ```
 
 **Notes:**
@@ -501,8 +513,8 @@ hash verify -b "*.qh" -d "data/*"             # All .qh files against all data d
 
 | Issue | Solution |
 |-------|----------|
-| Unsupported algorithm | Run `hash list` to see available algorithms |
-| Permission errors | Use `sudo hash scan -d /protected/dir ...` |
+| Unsupported algorithm | Run `quichash list` to see available algorithms |
+| Permission errors | Use `sudo quichash scan -d /protected/dir ...` |
 | Slow performance | Use `-p` for parallel, `-f` for fast mode, or BLAKE3 |
 | Fast mode not working | Fast mode only works with files (not stdin/text) |
 | .hashignore not working | `scan` and `dedup` use `.hashignore`; put it in the scanned directory or one of its parent directories. Subdirectories are not searched for extra ignore files |
