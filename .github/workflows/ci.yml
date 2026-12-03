@@ -28,6 +28,12 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   BINARY_NAME: quichash
+  # Oldest glibc the Linux gnu binaries must run on: Rust's own floor for these targets
+  # (and the first glibc with aarch64 support). LINUX_GLIBC_IMAGE must ship exactly this glibc.
+  LINUX_GLIBC: "2.17"
+  LINUX_GLIBC_IMAGE: centos:7
+  ZIG_VERSION: 0.17.1
+  CARGO_ZIGBUILD_VERSION: 0.24.1
   CARGO_INCREMENTAL: 0
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
@@ -293,6 +299,71 @@ jobs:
         if: always() && matrix.mode != 'freebsd-vm'
         run: sccache --show-stats || true
 
+  glibc_floor:
+    name: glibc floor on ${{ matrix.target }}
+    if: |
+      github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') ||
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task_to_run == 'test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            platform: linux/amd64
+          - target: aarch64-unknown-linux-gnu
+            platform: linux/arm64
+          - target: armv7-unknown-linux-gnueabihf
+            platform: linux/arm/v7
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 8G
+      RUSTC_WRAPPER: sccache
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Cache Cargo registry, git dependencies and compiler artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .sccache
+          key: glibc-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            glibc-${{ matrix.target }}-
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Install zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@${{ env.CARGO_ZIGBUILD_VERSION }}
+      - name: Build release binary against glibc ${{ env.LINUX_GLIBC }}
+        run: cargo zigbuild --release --target ${{ matrix.target }}.${{ env.LINUX_GLIBC }} --bin ${{ env.BINARY_NAME }}
+      - name: Check glibc floor
+        run: bash .github/scripts/check-glibc-floor.sh "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "${{ env.LINUX_GLIBC }}"
+      - name: Set up QEMU
+        if: matrix.platform != 'linux/amd64'
+        uses: docker/setup-qemu-action@v3
+      - name: Smoke-test on ${{ env.LINUX_GLIBC_IMAGE }} (glibc ${{ env.LINUX_GLIBC }})
+        run: |
+          EXPECTED_VERSION=$(grep -m1 '^version' crates/quichash-cli/Cargo.toml | cut -d'"' -f2)
+          docker run --rm --platform ${{ matrix.platform }} \
+            -v "$PWD/target/${{ matrix.target }}/release:/opt/quichash:ro" \
+            -v "$PWD/.github/scripts:/opt/scripts:ro" \
+            "${{ env.LINUX_GLIBC_IMAGE }}" \
+            sh /opt/scripts/glibc-smoke-test.sh "/opt/quichash/${{ env.BINARY_NAME }}" "$EXPECTED_VERSION" "${{ env.LINUX_GLIBC }}"
+
   test_freebsd_aarch64:
     name: Test on aarch64-unknown-freebsd (manual)
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.task_to_run == 'test-freebsd-aarch64'
@@ -333,6 +404,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             os-arch: linux-x86_64
             asset_ext: .tar.gz
+            zigbuild: true
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             os-arch: windows-x86_64
@@ -349,10 +421,12 @@ jobs:
             target: aarch64-unknown-linux-gnu
             os-arch: linux-arm64
             asset_ext: .tar.gz
+            zigbuild: true
           - runner: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
             os-arch: linux-armv7
             asset_ext: .tar.gz
+            zigbuild: true
           - runner: windows-latest
             target: aarch64-pc-windows-msvc
             os-arch: windows-arm64
@@ -393,53 +467,49 @@ jobs:
       - name: Install sccache
         if: matrix.target != 'x86_64-unknown-freebsd'
         uses: mozilla-actions/sccache-action@v0.0.9
-      - name: Install dependencies for Linux cross-compiles
-        if: runner.os == 'Linux' && (matrix.target == 'aarch64-unknown-linux-gnu' || matrix.target == 'armv7-unknown-linux-gnueabihf' || matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'aarch64-unknown-linux-musl')
+      - name: Install dependencies for Linux musl cross-compiles
+        if: runner.os == 'Linux' && (matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'aarch64-unknown-linux-musl')
         run: |
           sudo apt-get update
-          if [ "${{ matrix.target }}" == "aarch64-unknown-linux-gnu" ]; then
-            sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
-          elif [ "${{ matrix.target }}" == "armv7-unknown-linux-gnueabihf" ]; then
-            sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libc6-dev-armhf-cross
-          elif [ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]; then
+          if [ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]; then
             sudo apt-get install -y musl-tools
           elif [ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]; then
             sudo apt-get install -y gcc-aarch64-linux-gnu
           fi
-      - name: Configure cross-linker (Linux)
-        if: runner.os == 'Linux' && (matrix.target == 'aarch64-unknown-linux-gnu' || matrix.target == 'armv7-unknown-linux-gnueabihf' || matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'aarch64-unknown-linux-musl')
+      - name: Configure cross-linker (Linux musl)
+        if: runner.os == 'Linux' && (matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'aarch64-unknown-linux-musl')
         run: |
-          mkdir -p ~/.cargo "$HOME/bin"
-          if [ "${{ matrix.target }}" == "aarch64-unknown-linux-gnu" ]; then
-            echo '[target.aarch64-unknown-linux-gnu]' >> ~/.cargo/config.toml
-            echo 'linker = "aarch64-linux-gnu-gcc"' >> ~/.cargo/config.toml
-          elif [ "${{ matrix.target }}" == "armv7-unknown-linux-gnueabihf" ]; then
-            cat > "$HOME/bin/arm-linux-gnueabihf-gcc-wrap" <<'EOF'
-          #!/usr/bin/env bash
-          args=()
-          for arg in "$@"; do
-            if [[ "$arg" != "-mno-omit-leaf-frame-pointer" ]]; then
-              args+=("$arg")
-            fi
-          done
-          exec arm-linux-gnueabihf-gcc "${args[@]}"
-          EOF
-            chmod +x "$HOME/bin/arm-linux-gnueabihf-gcc-wrap"
-            echo '[target.armv7-unknown-linux-gnueabihf]' >> ~/.cargo/config.toml
-            echo "linker = \"$HOME/bin/arm-linux-gnueabihf-gcc-wrap\"" >> ~/.cargo/config.toml
-            echo "CC_armv7_unknown_linux_gnueabihf=$HOME/bin/arm-linux-gnueabihf-gcc-wrap" >> "$GITHUB_ENV"
-          elif [ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]; then
+          mkdir -p ~/.cargo
+          if [ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]; then
             echo '[target.x86_64-unknown-linux-musl]' >> ~/.cargo/config.toml
             echo 'linker = "musl-gcc"' >> ~/.cargo/config.toml
           elif [ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]; then
             echo '[target.aarch64-unknown-linux-musl]' >> ~/.cargo/config.toml
             echo 'linker = "aarch64-linux-gnu-gcc"' >> ~/.cargo/config.toml
           fi
+      - name: Install zig
+        if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@${{ env.CARGO_ZIGBUILD_VERSION }}
       - name: Build binary
-        if: matrix.target != 'x86_64-unknown-freebsd'
+        if: matrix.target != 'x86_64-unknown-freebsd' && !matrix.zigbuild
         env:
           RUSTC_WRAPPER: sccache
         run: cargo build --release --target ${{ matrix.target }} --bin ${{ env.BINARY_NAME }}
+      - name: Build binary against glibc ${{ env.LINUX_GLIBC }}
+        if: matrix.zigbuild
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo zigbuild --release --target ${{ matrix.target }}.${{ env.LINUX_GLIBC }} --bin ${{ env.BINARY_NAME }}
+      - name: Check glibc floor
+        if: matrix.zigbuild
+        run: bash .github/scripts/check-glibc-floor.sh "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "${{ env.LINUX_GLIBC }}"
       - name: Build binary in FreeBSD VM
         if: matrix.target == 'x86_64-unknown-freebsd'
         uses: vmactions/freebsd-vm@v1

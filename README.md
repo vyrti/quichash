@@ -34,6 +34,10 @@ cargo install quichash
 > as `hash`, which is shadowed by the `hash` builtin of POSIX shells (bash, zsh,
 > …). Update any scripts or aliases that call `hash`.
 
+Prebuilt Linux binaries from the releases page: the `linux-x86_64`, `linux-arm64` and
+`linux-armv7` builds need glibc 2.17 or newer (CentOS/RHEL 7 and anything later). The
+`linux-musl-*` builds are fully static and need no glibc at all.
+
 Or build from source:
 
 ```bash
