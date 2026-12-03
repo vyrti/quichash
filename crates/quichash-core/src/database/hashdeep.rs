@@ -4,15 +4,16 @@ use std::path::{Path, PathBuf};
 
 use crate::error::HashUtilityError;
 use crate::hash::{Algorithm, DigestValue, HashMode};
-use crate::path_utils;
 
 use super::DatabaseEntry;
+use super::path_codec::{self, RawLine};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HashdeepRecord {
     pub(crate) size: u64,
     pub(crate) hashes: Vec<String>,
-    pub(crate) filename: String,
+    /// File path with its original bytes, even when they are not UTF-8.
+    pub(crate) path: PathBuf,
 }
 
 /// Write hashdeep format header
@@ -28,6 +29,9 @@ pub fn write_hashdeep_header(writer: &mut impl Write, algorithms: &[String]) -> 
 
 /// Write a single entry in hashdeep format
 /// Format: size,hash1,hash2,...,filename
+///
+/// Like hashdeep itself, the filename is written as its raw bytes, so names
+/// that are not valid UTF-8 are kept intact.
 pub fn write_hashdeep_entry(
     writer: &mut impl Write,
     size: u64,
@@ -38,7 +42,9 @@ pub fn write_hashdeep_entry(
     for hash in hashes {
         write!(writer, ",{}", hash)?;
     }
-    writeln!(writer, ",{}", path.display())
+    writer.write_all(b",")?;
+    writer.write_all(&path_codec::path_bytes(path))?;
+    writer.write_all(b"\n")
 }
 
 pub(crate) fn read_hashdeep_database_from(
@@ -47,21 +53,14 @@ pub(crate) fn read_hashdeep_database_from(
 ) -> Result<HashMap<PathBuf, DatabaseEntry>, HashUtilityError> {
     let mut database = HashMap::new();
     let mut hash_algorithms = Vec::new();
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     let mut line_num = 0;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).map_err(|error| {
-            HashUtilityError::from_io_error(error, "reading database", Some(path.to_owned()))
-        })? == 0
-        {
-            break;
-        }
+    while path_codec::read_line_bytes(&mut reader, &mut buffer).map_err(|error| {
+        HashUtilityError::from_io_error(error, "reading database", Some(path.to_owned()))
+    })? {
         line_num += 1;
-        let record = line.strip_suffix('\n').unwrap_or(&line);
-        let record = record.strip_suffix('\r').unwrap_or(record);
-
-        let trimmed = record.trim();
+        let line = RawLine::new(&buffer);
+        let trimmed = line.text().trim();
 
         // Skip empty lines
         if trimmed.is_empty() {
@@ -97,7 +96,7 @@ pub(crate) fn read_hashdeep_database_from(
         }
 
         // Parse data lines
-        match parse_hashdeep_line(record, &hash_algorithms) {
+        match parse_hashdeep_line_raw(&line, &hash_algorithms) {
             Some(entries) => {
                 // Only use the first hash entry for each file
                 // (hashdeep can have multiple hashes per file, but our verify engine expects one)
@@ -126,9 +125,16 @@ pub(crate) fn parse_hashdeep_line(
     line: &str,
     algorithms: &[String],
 ) -> Option<Vec<(PathBuf, DatabaseEntry)>> {
+    parse_hashdeep_line_raw(&RawLine::new(line.as_bytes()), algorithms)
+}
+
+fn parse_hashdeep_line_raw(
+    line: &RawLine<'_>,
+    algorithms: &[String],
+) -> Option<Vec<(PathBuf, DatabaseEntry)>> {
     let expected_hash_count = (!algorithms.is_empty()).then_some(algorithms.len());
-    let record = parse_hashdeep_record(line, expected_hash_count)?;
-    let path = path_utils::parse_database_path(&record.filename);
+    let record = parse_hashdeep_record_raw(line, expected_hash_count)?;
+    let path = record.path;
     let hashes = record.hashes;
 
     let mut entries = Vec::new();
@@ -175,6 +181,15 @@ pub(crate) fn parse_hashdeep_record(
     line: &str,
     expected_hash_count: Option<usize>,
 ) -> Option<HashdeepRecord> {
+    parse_hashdeep_record_raw(&RawLine::new(line.as_bytes()), expected_hash_count)
+}
+
+/// Parse a hashdeep row, restoring the filename's original bytes.
+pub(crate) fn parse_hashdeep_record_raw(
+    raw: &RawLine<'_>,
+    expected_hash_count: Option<usize>,
+) -> Option<HashdeepRecord> {
+    let line = raw.text();
     if let Some(hash_count) = expected_hash_count {
         let mut fields = line.splitn(hash_count + 2, ',');
         let size = fields.next()?.trim().parse().ok()?;
@@ -186,14 +201,14 @@ pub(crate) fn parse_hashdeep_record(
             }
             hashes.push(hash.to_owned());
         }
-        let filename = fields.next()?.to_owned();
+        let filename = fields.next()?;
         if filename.is_empty() {
             return None;
         }
         return Some(HashdeepRecord {
             size,
             hashes,
-            filename,
+            path: path_codec::path_from_bytes(raw.trailing_bytes(filename)),
         });
     }
 
@@ -227,6 +242,7 @@ pub(crate) fn parse_hashdeep_record(
         return None;
     }
 
+    // The filename is everything after the hash fields, commas included.
     let filename = parts[filename_index..].join(",");
     if filename.is_empty() {
         return None;
@@ -235,19 +251,19 @@ pub(crate) fn parse_hashdeep_record(
     Some(HashdeepRecord {
         size,
         hashes,
-        filename,
+        path: path_codec::path_from_bytes(raw.trailing_bytes(&filename)),
     })
 }
 
 pub(crate) fn parse_manifest_hashdeep(
-    line: &str,
+    line: &RawLine<'_>,
     declared_algorithms: &[Algorithm],
 ) -> Result<(PathBuf, u64, HashMode, Vec<DigestValue>), String> {
     let expected_hash_count =
         (!declared_algorithms.is_empty()).then_some(declared_algorithms.len());
-    let record = parse_hashdeep_record(line, expected_hash_count)
+    let record = parse_hashdeep_record_raw(line, expected_hash_count)
         .ok_or_else(|| "expected 'size,hash...,filename'".to_owned())?;
-    let path = path_utils::parse_database_path(&record.filename);
+    let path = record.path;
     let hashes = record.hashes;
 
     let algorithms = if declared_algorithms.len() == hashes.len() {

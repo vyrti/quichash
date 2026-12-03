@@ -91,20 +91,14 @@ pub fn read_manifest_with_policy(
     let mut entries: BTreeMap<PathBuf, ManifestEntry> = BTreeMap::new();
     let mut issues = Vec::new();
     let mut hashdeep_algorithms = Vec::new();
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     let mut line_number = 0;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).map_err(|error| {
-            HashUtilityError::from_io_error(error, "reading database", Some(path.to_owned()))
-        })? == 0
-        {
-            break;
-        }
+    while super::path_codec::read_line_bytes(&mut reader, &mut buffer).map_err(|error| {
+        HashUtilityError::from_io_error(error, "reading database", Some(path.to_owned()))
+    })? {
         line_number += 1;
-        let record = line.strip_suffix('\n').unwrap_or(&line);
-        let record = record.strip_suffix('\r').unwrap_or(record);
-        let trimmed = record.trim();
+        let record = super::path_codec::RawLine::new(&buffer);
+        let trimmed = record.text().trim();
         if trimmed.is_empty() || trimmed.starts_with("##") {
             continue;
         }
@@ -125,9 +119,9 @@ pub fn read_manifest_with_policy(
             continue;
         }
         let parsed = match format {
-            DatabaseFormat::Quichash => super::quichash::parse_manifest_standard(record),
+            DatabaseFormat::Quichash => super::quichash::parse_manifest_standard(&record),
             DatabaseFormat::Hashdeep => {
-                super::hashdeep::parse_manifest_hashdeep(record, &hashdeep_algorithms)
+                super::hashdeep::parse_manifest_hashdeep(&record, &hashdeep_algorithms)
             }
         };
         match parsed {

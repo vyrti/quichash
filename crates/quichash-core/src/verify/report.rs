@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::path_utils::display_path;
+
 /// Represents a hash mismatch between expected and actual values
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Mismatch {
@@ -67,7 +69,7 @@ impl VerifyReport {
             );
             for mismatch in &self.mismatches {
                 println!();
-                println!("  File: {}", mismatch.path.display());
+                println!("  File: {}", display_path(&mismatch.path));
                 println!("    Expected: {}", mismatch.expected);
                 println!("    Actual:   {}", mismatch.actual);
             }
@@ -78,7 +80,7 @@ impl VerifyReport {
             println!("\n--- Deleted Files ({}) ---", self.missing_files.len());
             println!("(in database but not in filesystem)");
             for path in &self.missing_files {
-                println!("  - {}", path.display());
+                println!("  - {}", display_path(path));
             }
             println!("----------------------------------------------------------------");
         }
@@ -87,7 +89,7 @@ impl VerifyReport {
             println!("\n--- New Files ({}) ---", self.new_files.len());
             println!("(in filesystem but not in database)");
             for path in &self.new_files {
-                println!("  + {}", path.display());
+                println!("  + {}", display_path(path));
             }
             println!("----------------------------------------------------------------");
         }

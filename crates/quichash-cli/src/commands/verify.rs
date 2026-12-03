@@ -1,4 +1,5 @@
 use quichash_core::error::HashUtilityError;
+use quichash_core::path_utils::display_path;
 use quichash_core::verify::{self, VerifyEngine};
 use quichash_core::wildcard;
 
@@ -154,7 +155,7 @@ fn display_verify_report(report: &verify::VerifyReport) {
             report.mismatches.len()
         );
         for mismatch in &report.mismatches {
-            println!("\n  File: {}", mismatch.path.display());
+            println!("\n  File: {}", display_path(&mismatch.path));
             println!("    Expected: {}", mismatch.expected);
             println!("    Actual:   {}", mismatch.actual);
         }
@@ -164,7 +165,7 @@ fn display_verify_report(report: &verify::VerifyReport) {
         println!("\n--- Deleted Files ({}) ---", report.missing_files.len());
         println!("(in database but not in filesystem)");
         for path in &report.missing_files {
-            println!("  - {}", path.display());
+            println!("  - {}", display_path(path));
         }
         println!("----------------------------------------------------------------");
     }
@@ -172,7 +173,7 @@ fn display_verify_report(report: &verify::VerifyReport) {
         println!("\n--- New Files ({}) ---", report.new_files.len());
         println!("(in filesystem but not in database)");
         for path in &report.new_files {
-            println!("  + {}", path.display());
+            println!("  + {}", display_path(path));
         }
         println!("----------------------------------------------------------------");
     }

@@ -381,7 +381,17 @@ Patterns: `*.ext`, `dir/`, `!pattern`, `#comments`, `**/*.ext`
 <hash>  <algorithm>  <mode>  <filepath>
 ```
 
-**Hashdeep**: CSV format with file size, compatible with hashdeep tool
+File paths that are not valid UTF-8 or contain a line break are stored
+losslessly, GNU coreutils style: the row starts with `\` and the path uses
+the escapes `\\`, `\n`, `\r` and `\xHH` (one raw byte). All other rows are
+unchanged.
+
+```
+\d33fb48a...  blake3  normal  name_\xe9.txt
+```
+
+**Hashdeep**: CSV format with file size, compatible with hashdeep tool.
+Like hashdeep, file names are written as their raw bytes.
 
 **JSON**: Structured output for automation
 
