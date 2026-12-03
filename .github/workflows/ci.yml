@@ -28,10 +28,10 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   BINARY_NAME: quichash
-  # Oldest glibc the Linux gnu binaries must run on: Rust's own floor for these targets
-  # (and the first glibc with aarch64 support). LINUX_GLIBC_IMAGE must ship exactly this glibc.
-  LINUX_GLIBC: "2.17"
-  LINUX_GLIBC_IMAGE: centos:7
+  # Linux gnu binaries are linked against an old glibc with cargo-zigbuild so they run on old
+  # distros. Per-target floors live in the glibc_floor and build_release_artifacts matrices
+  # (keep them in sync): 2.17, Rust's own floor, for x86_64 and aarch64; 2.23 for armv7,
+  # the oldest verified: Rust armv7 binaries linked by zig crash at startup on glibc 2.19 and older.
   ZIG_VERSION: 0.17.1
   CARGO_ZIGBUILD_VERSION: 0.24.1
   CARGO_INCREMENTAL: 0
@@ -300,7 +300,7 @@ jobs:
         run: sccache --show-stats || true
 
   glibc_floor:
-    name: glibc floor on ${{ matrix.target }}
+    name: glibc ${{ matrix.glibc }} floor on ${{ matrix.target }}
     if: |
       github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') ||
       github.event_name == 'pull_request' ||
@@ -311,12 +311,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # image must ship exactly the glibc version in `glibc`.
           - target: x86_64-unknown-linux-gnu
             platform: linux/amd64
+            glibc: "2.17"
+            image: centos:7
           - target: aarch64-unknown-linux-gnu
             platform: linux/arm64
+            glibc: "2.17"
+            image: centos:7
           - target: armv7-unknown-linux-gnueabihf
             platform: linux/arm/v7
+            glibc: "2.23"
+            image: ubuntu:16.04
     env:
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
       SCCACHE_CACHE_SIZE: 8G
@@ -348,21 +355,22 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild@${{ env.CARGO_ZIGBUILD_VERSION }}
-      - name: Build release binary against glibc ${{ env.LINUX_GLIBC }}
-        run: cargo zigbuild --release --target ${{ matrix.target }}.${{ env.LINUX_GLIBC }} --bin ${{ env.BINARY_NAME }}
+      - name: Build release binary against glibc ${{ matrix.glibc }}
+        run: cargo zigbuild --release --target ${{ matrix.target }}.${{ matrix.glibc }} --bin ${{ env.BINARY_NAME }}
       - name: Check glibc floor
-        run: bash .github/scripts/check-glibc-floor.sh "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "${{ env.LINUX_GLIBC }}"
+        run: bash .github/scripts/check-glibc-floor.sh "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "${{ matrix.glibc }}"
       - name: Set up QEMU
         if: matrix.platform != 'linux/amd64'
         uses: docker/setup-qemu-action@v3
-      - name: Smoke-test on ${{ env.LINUX_GLIBC_IMAGE }} (glibc ${{ env.LINUX_GLIBC }})
+      - name: Smoke-test on ${{ matrix.image }} (glibc ${{ matrix.glibc }})
+        timeout-minutes: 10
         run: |
           EXPECTED_VERSION=$(grep -m1 '^version' crates/quichash-cli/Cargo.toml | cut -d'"' -f2)
           docker run --rm --platform ${{ matrix.platform }} \
             -v "$PWD/target/${{ matrix.target }}/release:/opt/quichash:ro" \
             -v "$PWD/.github/scripts:/opt/scripts:ro" \
-            "${{ env.LINUX_GLIBC_IMAGE }}" \
-            sh /opt/scripts/glibc-smoke-test.sh "/opt/quichash/${{ env.BINARY_NAME }}" "$EXPECTED_VERSION" "${{ env.LINUX_GLIBC }}"
+            "${{ matrix.image }}" \
+            sh /opt/scripts/glibc-smoke-test.sh "/opt/quichash/${{ env.BINARY_NAME }}" "$EXPECTED_VERSION" "${{ matrix.glibc }}"
 
   test_freebsd_aarch64:
     name: Test on aarch64-unknown-freebsd (manual)
@@ -404,7 +412,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             os-arch: linux-x86_64
             asset_ext: .tar.gz
-            zigbuild: true
+            glibc: "2.17"
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             os-arch: windows-x86_64
@@ -421,12 +429,12 @@ jobs:
             target: aarch64-unknown-linux-gnu
             os-arch: linux-arm64
             asset_ext: .tar.gz
-            zigbuild: true
+            glibc: "2.17"
           - runner: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
             os-arch: linux-armv7
             asset_ext: .tar.gz
-            zigbuild: true
+            glibc: "2.23"
           - runner: windows-latest
             target: aarch64-pc-windows-msvc
             os-arch: windows-arm64
@@ -488,28 +496,28 @@ jobs:
             echo 'linker = "aarch64-linux-gnu-gcc"' >> ~/.cargo/config.toml
           fi
       - name: Install zig
-        if: matrix.zigbuild
+        if: matrix.glibc
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Install cargo-zigbuild
-        if: matrix.zigbuild
+        if: matrix.glibc
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild@${{ env.CARGO_ZIGBUILD_VERSION }}
       - name: Build binary
-        if: matrix.target != 'x86_64-unknown-freebsd' && !matrix.zigbuild
+        if: matrix.target != 'x86_64-unknown-freebsd' && !matrix.glibc
         env:
           RUSTC_WRAPPER: sccache
         run: cargo build --release --target ${{ matrix.target }} --bin ${{ env.BINARY_NAME }}
-      - name: Build binary against glibc ${{ env.LINUX_GLIBC }}
-        if: matrix.zigbuild
+      - name: Build binary against glibc ${{ matrix.glibc }}
+        if: matrix.glibc
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo zigbuild --release --target ${{ matrix.target }}.${{ env.LINUX_GLIBC }} --bin ${{ env.BINARY_NAME }}
+        run: cargo zigbuild --release --target ${{ matrix.target }}.${{ matrix.glibc }} --bin ${{ env.BINARY_NAME }}
       - name: Check glibc floor
-        if: matrix.zigbuild
-        run: bash .github/scripts/check-glibc-floor.sh "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "${{ env.LINUX_GLIBC }}"
+        if: matrix.glibc
+        run: bash .github/scripts/check-glibc-floor.sh "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "${{ matrix.glibc }}"
       - name: Build binary in FreeBSD VM
         if: matrix.target == 'x86_64-unknown-freebsd'
         uses: vmactions/freebsd-vm@v1
