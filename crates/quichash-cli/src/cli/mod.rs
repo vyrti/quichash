@@ -10,29 +10,29 @@ use std::path::PathBuf;
 /// A cross-platform console application for computing cryptographic hashes,
 /// scanning directories, and verifying file integrity.
 #[derive(Parser, Debug)]
-#[command(name = "hash")]
+#[command(name = "quichash")]
 #[command(version)]
 #[command(about = "Cryptographic hash computation and verification tool", long_about = None)]
 #[command(after_help = "EXAMPLES:\n  \
-    hash file.txt                                           # uses blake3 by default\n  \
-    hash file.txt -a sha256                                 # specify algorithm\n  \
-    hash file.txt -f -a sha256                              # fast mode\n  \
-    hash --text \"hello world\" -a sha256\n  \
-    cat file.txt | hash -a sha256\n  \
-    hash scan -d /path/to/dir -b hashes                    # creates hashes.qh\n  \
-    hash scan -d /path/to/dir -b hashes --hdd              # sequential for old HDDs\n  \
-    hash scan -d /path/to/dir -b hashes --format hashdeep  # creates hashes.hashdeep\n  \
-    hash scan -d /path/to/dir -b hashes --compress         # creates hashes.qh.zst\n  \
-    hash scan -d /path/to/dir -b hashes --json             # JSON report on stdout\n  \
-    hash verify -b hashes.qh -d /path/to/dir               # parallel by default\n  \
-    hash verify -b hashes.qh -d /path/to/dir --hdd         # sequential for old HDDs\n  \
-    hash verify -b checks.sha256 -d /path/to/dir           # two-column checksum file\n  \
-    hash compare db1.qh db2.qh                                # compare two databases\n  \
-    hash compare db1.qh db2.qh -b report.txt --format json    # JSON output\n  \
-    hash dedup -d /path/to/dir                              # find duplicates\n  \
-    hash dedup -d /path/to/dir --fast --json                # fast mode with JSON output\n  \
-    hash benchmark\n  \
-    hash list")]
+    quichash file.txt                                           # uses blake3 by default\n  \
+    quichash file.txt -a sha256                                 # specify algorithm\n  \
+    quichash file.txt -f -a sha256                              # fast mode\n  \
+    quichash --text \"hello world\" -a sha256\n  \
+    cat file.txt | quichash -a sha256\n  \
+    quichash scan -d /path/to/dir -b hashes                     # creates hashes.qh\n  \
+    quichash scan -d /path/to/dir -b hashes --hdd               # sequential for old HDDs\n  \
+    quichash scan -d /path/to/dir -b hashes --format hashdeep   # creates hashes.hashdeep\n  \
+    quichash scan -d /path/to/dir -b hashes --compress          # creates hashes.qh.zst\n  \
+    quichash scan -d /path/to/dir -b hashes --json              # JSON report on stdout\n  \
+    quichash verify -b hashes.qh -d /path/to/dir                # parallel by default\n  \
+    quichash verify -b hashes.qh -d /path/to/dir --hdd          # sequential for old HDDs\n  \
+    quichash verify -b checks.sha256 -d /path/to/dir            # two-column checksum file\n  \
+    quichash compare db1.qh db2.qh                              # compare two databases\n  \
+    quichash compare db1.qh db2.qh -b report.txt --format json  # JSON output\n  \
+    quichash dedup -d /path/to/dir                              # find duplicates\n  \
+    quichash dedup -d /path/to/dir --fast --json                # fast mode with JSON output\n  \
+    quichash benchmark\n  \
+    quichash list")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -51,7 +51,7 @@ pub struct Cli {
     )]
     pub text: Option<String>,
 
-    /// Hash algorithm to use: md5, sha1, sha256, sha512, sha3-256, blake2b, blake3, xxh3, etc. (use 'hash list' to see all)
+    /// Hash algorithm to use: md5, sha1, sha256, sha512, sha3-256, blake2b, blake3, xxh3, etc. (use 'quichash list' to see all)
     #[arg(
         short = 'a',
         long = "algorithm",
@@ -85,7 +85,7 @@ pub enum Command {
         #[arg(short = 'd', long = "directory", value_name = "DIR")]
         directory: String,
 
-        /// Hash algorithm to use (use 'hash list' to see all available algorithms)
+        /// Hash algorithm to use (use 'quichash list' to see all available algorithms)
         #[arg(
             short = 'a',
             long = "algorithm",

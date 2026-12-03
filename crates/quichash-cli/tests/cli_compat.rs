@@ -1,7 +1,7 @@
 use std::process::Command;
 
 fn hash_command() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_hash"))
+    Command::new(env!("CARGO_BIN_EXE_quichash"))
 }
 
 #[test]
@@ -10,7 +10,7 @@ fn version_and_default_binary_name_remain_compatible() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("hash v{}\n", env!("CARGO_PKG_VERSION"))
+        format!("quichash v{}\n", env!("CARGO_PKG_VERSION"))
     );
 }
 

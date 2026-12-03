@@ -17,7 +17,7 @@ name = "quichash"
 path = "src/lib.rs"
 
 [[bin]]
-name = "hash"
+name = "quichash"
 path = "src/main.rs"
 
 [dependencies]

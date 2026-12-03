@@ -1,6 +1,6 @@
 # QuicHash CLI
 
-High-performance cryptographic hash utility with SIMD optimization. Installs the `hash` executable.
+High-performance cryptographic hash utility with SIMD optimization. Installs the `quichash` executable.
 
 ## Features
 
@@ -31,31 +31,31 @@ cargo install quichash
 
 ```bash
 # Hash a file (uses blake3 by default)
-hash myfile.txt
+quichash myfile.txt
 
 # Hash text
-hash --text "hello world"
+quichash --text "hello world"
 
 # Hash from stdin
-cat myfile.txt | hash
+cat myfile.txt | quichash
 
 # Scan directory (parallel by default)
-hash scan -d ./my_dir -b hashes       # creates hashes.qh
+quichash scan -d ./my_dir -b hashes       # creates hashes.qh
 
 # Scan on old HDD (sequential)
-hash scan -d ./my_dir -b hashes --hdd
+quichash scan -d ./my_dir -b hashes --hdd
 
 # Verify
-hash verify -b hashes.qh -d ./my_dir
+quichash verify -b hashes.qh -d ./my_dir
 
 # Verify a conventional checksum file (algorithm inferred from extension)
-hash verify -b checks.sha256 -d ./my_dir
+quichash verify -b checks.sha256 -d ./my_dir
 
 # Analyze database
-hash analyze -d hashes.qh
+quichash analyze -d hashes.qh
 
 # List algorithms
-hash list
+quichash list
 ```
 
 ## Command-Line Options

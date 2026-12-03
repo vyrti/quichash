@@ -27,7 +27,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  BINARY_NAME: hash
+  BINARY_NAME: quichash
   CARGO_INCREMENTAL: 0
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
@@ -288,7 +288,7 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           EXPECTED_VERSION=$(grep -m1 '^version' crates/quichash-cli/Cargo.toml | cut -d'"' -f2)
-          test "$(cargo run -q -p quichash -- version)" = "hash v${EXPECTED_VERSION}"
+          test "$(cargo run -q -p quichash -- version)" = "quichash v${EXPECTED_VERSION}"
       - name: Show sccache stats
         if: always() && matrix.mode != 'freebsd-vm'
         run: sccache --show-stats || true
@@ -457,7 +457,7 @@ jobs:
             set -e
             . "$HOME/.cargo/env"
             rustc -vV
-            cargo build --release --bin hash
+            cargo build --release --bin ${{ env.BINARY_NAME }}
       - name: Package artifacts
         shell: bash
         run: |
@@ -521,7 +521,7 @@ jobs:
           run: |
             set -e
             rustc -vV
-            cargo build --release --bin hash
+            cargo build --release --bin ${{ env.BINARY_NAME }}
       - name: Package artifact
         shell: bash
         run: |
