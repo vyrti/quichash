@@ -159,7 +159,7 @@ jobs:
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             mode: native-test
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             mode: native-test
           - runner: ubuntu-latest
@@ -341,7 +341,7 @@ jobs:
             target: x86_64-apple-darwin
             os-arch: macos-x86_64
             asset_ext: .tar.gz
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             os-arch: macos-arm64
             asset_ext: .tar.gz
