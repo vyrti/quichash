@@ -196,14 +196,17 @@ pub(crate) fn open_database_reader(path: &Path) -> Result<Box<dyn BufRead>, Hash
     if is_compressed(path) {
         #[cfg(feature = "zstd")]
         {
-            let decoder = StreamingDecoder::new(BufReader::new(file)).map_err(|e| {
+            let mut reader = BufReader::new(StreamingDecoder::new(BufReader::new(file)));
+            // The decoder reads the frame header lazily. Read ahead now so that a
+            // file which is not Zstandard, or is empty, fails here with its path.
+            reader.fill_buf().map_err(|e| {
                 HashUtilityError::from_io_error(
                     std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()),
                     "opening compressed database",
                     Some(path.to_path_buf()),
                 )
             })?;
-            Ok(Box::new(BufReader::new(decoder)))
+            Ok(Box::new(reader))
         }
         #[cfg(not(feature = "zstd"))]
         {
