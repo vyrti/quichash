@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "quichash"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "clap",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "quichash-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake2",
  "blake3",
