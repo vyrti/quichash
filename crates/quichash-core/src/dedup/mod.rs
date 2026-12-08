@@ -58,6 +58,11 @@ impl DedupEngine {
         let canonical_root = root.canonicalize().map_err(|e| {
             HashUtilityError::from_io_error(e, "scanning directory", Some(root.to_path_buf()))
         })?;
+        if !canonical_root.is_dir() {
+            return Err(HashUtilityError::DirectoryNotFound {
+                path: root.to_path_buf(),
+            });
+        }
 
         println!("Scanning directory for duplicates: {}", root.display());
         println!("Using BLAKE3 algorithm (fast and secure)");
@@ -80,7 +85,9 @@ impl DedupEngine {
 
         // Calculate statistics
         let duplicate_files: usize = duplicate_groups.iter().map(|g| g.count).sum();
-        let wasted_space: u64 = duplicate_groups.iter().map(|g| g.wasted_space).sum();
+        let wasted_space = duplicate_groups.iter().fold(0_u64, |total, group| {
+            total.saturating_add(group.wasted_space)
+        });
 
         let stats = DedupStats {
             files_scanned,
@@ -99,34 +106,46 @@ impl DedupEngine {
     }
 
     /// Find duplicate groups from hash map
+    ///
+    /// Hard links to the same data count as one copy: a group needs at least
+    /// two distinct copies, and only the extra copies count as wasted space.
+    /// The space is logical file size; sparse, compressed, or cloned files
+    /// may occupy less on disk.
     fn find_duplicate_groups(
         &self,
-        hash_map: &HashMap<String, Vec<(PathBuf, u64)>>,
+        hash_map: &HashMap<String, Vec<scanner::HashedCandidate>>,
     ) -> Vec<DuplicateGroupWithSize> {
-        // Filter to only groups with more than one file (duplicates)
         let mut duplicates: Vec<DuplicateGroupWithSize> = hash_map
             .iter()
-            .filter(|(_, paths)| paths.len() > 1)
-            .map(|(hash, paths)| {
-                let count = paths.len();
-                let file_size = paths[0].1; // All files with same hash have same size
-                let wasted_space = (count as u64 - 1) * file_size;
+            .filter_map(|(hash, files)| {
+                let copies = scanner::distinct_copies(files.iter().map(|(_, _, id)| *id));
+                if copies < 2 {
+                    return None;
+                }
+                let file_size = files[0].1; // All files with same hash have same size
+                let wasted_space = file_size.saturating_mul(copies as u64 - 1);
 
-                let mut sorted_paths: Vec<PathBuf> = paths.iter().map(|(p, _)| p.clone()).collect();
+                let mut sorted_paths: Vec<PathBuf> =
+                    files.iter().map(|(path, _, _)| path.clone()).collect();
                 sorted_paths.sort();
 
-                DuplicateGroupWithSize {
+                Some(DuplicateGroupWithSize {
                     hash: hash.clone(),
+                    count: sorted_paths.len(),
                     paths: sorted_paths,
-                    count,
                     file_size,
                     wasted_space,
-                }
+                })
             })
             .collect();
 
-        // Sort by wasted space (largest first)
-        duplicates.sort_by_key(|b| std::cmp::Reverse(b.wasted_space));
+        // Sort by wasted space (largest first), then by hash for stable output
+        duplicates.sort_by(|left, right| {
+            right
+                .wasted_space
+                .cmp(&left.wasted_space)
+                .then_with(|| left.hash.cmp(&right.hash))
+        });
 
         duplicates
     }

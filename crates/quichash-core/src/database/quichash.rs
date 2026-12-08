@@ -14,7 +14,7 @@ use super::path_codec::{self, RawLine};
 /// A path that is not valid UTF-8 or contains a line break is escaped, and
 /// the row is then prefixed with `\`; see the `path_codec` module.
 pub fn write_entry(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     hash: &str,
     algorithm: &str,
     fast_mode: bool,

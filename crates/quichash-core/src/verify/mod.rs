@@ -12,7 +12,7 @@ mod engine;
 mod report;
 
 pub use engine::VerifyError;
-pub use report::{Mismatch, VerifyReport};
+pub use report::{Mismatch, VerifyFailure, VerifyReport};
 
 /// Engine for verifying file integrity against a hash database
 pub struct VerifyEngine {
@@ -72,62 +72,40 @@ impl VerifyEngine {
                 });
             }
             let manifest = DatabaseHandler::read_checksum_manifest(database_path)?;
-            let database = manifest
-                .entries
-                .into_iter()
-                .filter_map(|entry| {
-                    entry.digests.into_iter().next().map(|digest| {
-                        (
-                            entry.relative_path,
-                            DatabaseEntry {
-                                hash: digest.to_hex(),
-                                algorithm: digest.algorithm.canonical_name().to_owned(),
-                                fast_mode: entry.mode == crate::hash::HashMode::Sampled,
-                            },
-                        )
-                    })
-                })
-                .collect();
-            return self.verify_database_entries(database, database_path, directory);
+            return self.verify_database_entries(
+                single_digest_entries(manifest),
+                database_path,
+                directory,
+                Vec::new(),
+            );
         }
 
-        let manifest = DatabaseHandler::read_manifest_with_policy(
+        let read = DatabaseHandler::read_manifest_with_policy(
             database_path,
             crate::operation::FailurePolicy::Continue,
-        )?
-        .manifest;
+        )?;
+        // Malformed or conflicting rows make the verification incomplete;
+        // report them instead of silently checking only the remaining rows.
+        let database_failures: Vec<_> = read
+            .issues
+            .into_iter()
+            .map(|issue| VerifyFailure {
+                path: Some(database_path.to_owned()),
+                message: format!("line {}: {}", issue.line, issue.message),
+            })
+            .collect();
+        let manifest = read.manifest;
         if manifest
             .entries
             .iter()
             .all(|entry| entry.digests.len() == 1)
         {
-            let database = manifest
-                .entries
-                .into_iter()
-                .filter_map(|entry| {
-                    entry.digests.into_iter().next().map(|digest| {
-                        (
-                            entry.relative_path,
-                            DatabaseEntry {
-                                hash: digest.to_hex(),
-                                algorithm: digest.algorithm.canonical_name().to_owned(),
-                                fast_mode: entry.mode == crate::hash::HashMode::Sampled,
-                            },
-                        )
-                    })
-                })
-                .collect();
-            let database_canonical_path = database_path.canonicalize().ok();
-            let mut current_files = engine::collect_files_optimized(directory)?;
-            if let Some(path) = &database_canonical_path {
-                current_files.remove(path);
-            }
-            let database = engine::resolve_database_paths_optimized(&database, directory)?;
-            return if self.parallel {
-                engine::verify_parallel(database, current_files)
-            } else {
-                engine::verify_sequential(&self.computer, database, current_files)
-            };
+            return self.verify_database_entries(
+                single_digest_entries(manifest),
+                database_path,
+                directory,
+                database_failures,
+            );
         }
         let typed = crate::manifest::verify_folder(
             &manifest,
@@ -139,14 +117,22 @@ impl VerifyEngine {
             .canonicalize()
             .unwrap_or_else(|_| directory.to_owned());
         let database_canonical = database_path.canonicalize().ok();
-        let absolute = |path: PathBuf| {
-            let joined = root.join(path);
-            joined.canonicalize().unwrap_or(joined)
-        };
+        let absolute = |path: PathBuf| root.join(path);
         let mut new_files: Vec<_> = typed.new_files.into_iter().map(absolute).collect();
         if let Some(database) = database_canonical {
             new_files.retain(|path| path != &database);
         }
+        let mut failures = database_failures;
+        failures.extend(typed.issues.into_iter().map(|issue| VerifyFailure {
+            path: issue.path.map(|path| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    root.join(path)
+                }
+            }),
+            message: issue.message,
+        }));
         Ok(VerifyReport {
             matches: typed.matches,
             mismatches: typed
@@ -160,6 +146,7 @@ impl VerifyEngine {
                 .collect(),
             missing_files: typed.missing_files.into_iter().map(absolute).collect(),
             new_files,
+            failures,
         })
     }
 
@@ -168,23 +155,34 @@ impl VerifyEngine {
         database: HashMap<PathBuf, DatabaseEntry>,
         database_path: &Path,
         directory: &Path,
+        mut failures: Vec<VerifyFailure>,
     ) -> Result<VerifyReport, VerifyError> {
         let database_canonical_path = database_path.canonicalize().ok();
-        let mut current_files = engine::collect_files_optimized(directory)?;
+        let (mut current_files, discovery_failures) = engine::collect_files_optimized(directory)?;
+        failures.extend(discovery_failures);
         if let Some(path) = &database_canonical_path {
             current_files.remove(path);
         }
         let database = engine::resolve_database_paths_optimized(&database, directory)?;
         if self.parallel {
-            engine::verify_parallel(database, current_files)
+            engine::verify_parallel(database, current_files, failures)
         } else {
-            engine::verify_sequential(&self.computer, database, current_files)
+            engine::verify_sequential(&self.computer, database, current_files, failures)
         }
     }
 
     /// Method for collecting files
+    ///
+    /// Fails if any part of the tree could not be listed, because the
+    /// returned set would then be incomplete.
     pub fn collect_files(&self, directory: &Path) -> Result<HashSet<PathBuf>, VerifyError> {
-        engine::collect_files_optimized(directory)
+        let (files, failures) = engine::collect_files_optimized(directory)?;
+        match failures.into_iter().next() {
+            Some(failure) => Err(HashUtilityError::VerificationFailed {
+                reason: failure.message,
+            }),
+            None => Ok(files),
+        }
     }
 
     /// Method for resolving database paths
@@ -195,6 +193,26 @@ impl VerifyEngine {
     ) -> Result<HashMap<PathBuf, DatabaseEntry>, VerifyError> {
         engine::resolve_database_paths_optimized(database, base_directory)
     }
+}
+
+/// Reduce a manifest with one digest per file to the legacy entry map.
+fn single_digest_entries(manifest: crate::manifest::Manifest) -> HashMap<PathBuf, DatabaseEntry> {
+    manifest
+        .entries
+        .into_iter()
+        .filter_map(|entry| {
+            entry.digests.into_iter().next().map(|digest| {
+                (
+                    entry.relative_path,
+                    DatabaseEntry {
+                        hash: digest.to_hex(),
+                        algorithm: digest.algorithm.canonical_name().to_owned(),
+                        fast_mode: entry.mode == crate::hash::HashMode::Sampled,
+                    },
+                )
+            })
+        })
+        .collect()
 }
 
 impl Default for VerifyEngine {

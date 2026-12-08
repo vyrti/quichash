@@ -192,11 +192,11 @@ pub(crate) fn decode_quichash_path(field: &[u8]) -> Result<PathBuf, String> {
     Ok(path_from_bytes(&decoded))
 }
 
-/// Render a path for people to read.
+/// A path as text for serialized output such as JSON.
 ///
-/// Valid UTF-8 is shown unchanged; every other byte is shown as `\xHH`, so
+/// Valid UTF-8 is kept unchanged; every other byte is written as `\xHH`, so
 /// two names that differ only in such bytes stay distinguishable.
-pub(crate) fn display_path(path: &Path) -> Cow<'_, str> {
+pub(crate) fn path_text(path: &Path) -> Cow<'_, str> {
     if let Some(text) = path.to_str() {
         return Cow::Borrowed(text);
     }
@@ -206,6 +206,34 @@ pub(crate) fn display_path(path: &Path) -> Cow<'_, str> {
         shown.push_str(chunk.valid());
         for byte in chunk.invalid() {
             let _ = write!(shown, "\\x{byte:02x}");
+        }
+    }
+    Cow::Owned(shown)
+}
+
+/// Render a path for people to read in a terminal or text report.
+///
+/// Like [`path_text`], and control characters are also escaped (`\n`, `\r`,
+/// `\t`, otherwise `\xHH` or `\u{HHHH}`), so a file name cannot start a new
+/// output line or send terminal escape sequences.
+pub(crate) fn display_path(path: &Path) -> Cow<'_, str> {
+    let text = path_text(path);
+    if !text.chars().any(char::is_control) {
+        return text;
+    }
+    let mut shown = String::with_capacity(text.len() + 8);
+    for character in text.chars() {
+        match character {
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            control if control.is_control() && (control as u32) < 0x80 => {
+                let _ = write!(shown, "\\x{:02x}", control as u32);
+            }
+            control if control.is_control() => {
+                let _ = write!(shown, "\\u{{{:04x}}}", control as u32);
+            }
+            other => shown.push(other),
         }
     }
     Cow::Owned(shown)
@@ -385,6 +413,16 @@ mod tests {
         fn display_shows_invalid_bytes_as_hex() {
             let path = Path::new(OsStr::from_bytes(b"caf\xe9 \xc3\xa9"));
             assert_eq!(display_path(path), "caf\\xe9 é");
+            assert_eq!(path_text(path), "caf\\xe9 é");
+        }
+
+        #[test]
+        fn display_escapes_control_characters() {
+            let path = Path::new(OsStr::from_bytes(b"a\nb\rc\td\x1b[31me\xc2\x85"));
+            assert_eq!(display_path(path), "a\\nb\\rc\\td\\x1b[31me\\u{0085}");
+            // Serialized text leaves control characters to the serializer.
+            assert_eq!(path_text(path), "a\nb\rc\td\x1b[31me\u{85}");
+            assert_eq!(display_path(Path::new("plain/name.txt")), "plain/name.txt");
         }
     }
 }

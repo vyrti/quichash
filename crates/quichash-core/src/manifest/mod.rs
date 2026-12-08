@@ -23,6 +23,7 @@ pub use verify::verify_folder;
 /// One regular file and all of its recorded digests.
 pub struct ManifestEntry {
     /// Path relative to the root represented by the manifest.
+    #[serde(serialize_with = "crate::path_utils::serialize_path")]
     pub relative_path: PathBuf,
     /// File length observed when the entry was created.
     pub size: u64,
@@ -131,6 +132,7 @@ impl Default for ScanOptions {
 /// Recoverable item-level problem retained under [`FailurePolicy::Continue`].
 pub struct OperationIssue {
     /// Related path when the failing item is known.
+    #[serde(serialize_with = "crate::path_utils::serialize_optional_path")]
     pub path: Option<PathBuf>,
     /// Human-readable error description.
     pub message: String,
@@ -159,6 +161,7 @@ pub struct ScanReport {
 /// One algorithm-specific difference between expected and actual file data.
 pub struct DigestMismatch {
     /// Relative path of the changed file.
+    #[serde(serialize_with = "crate::path_utils::serialize_path")]
     pub path: PathBuf,
     /// Algorithm whose digest did not match.
     pub algorithm: Algorithm,
@@ -178,8 +181,10 @@ pub struct ManifestVerifyReport {
     /// Algorithm-specific digest differences.
     pub mismatches: Vec<DigestMismatch>,
     /// Expected relative paths that are absent or not regular files.
+    #[serde(serialize_with = "crate::path_utils::serialize_paths")]
     pub missing_files: Vec<PathBuf>,
     /// Regular files found below the root but absent from the manifest.
+    #[serde(serialize_with = "crate::path_utils::serialize_paths")]
     pub new_files: Vec<PathBuf>,
     /// Recoverable failures collected while continuing verification.
     pub issues: Vec<OperationIssue>,

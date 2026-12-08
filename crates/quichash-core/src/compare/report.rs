@@ -110,7 +110,7 @@ impl CompareReport {
 
         // Database info section
         output.push_str("Databases:\n");
-        output.push_str(&format!("  DB1: {}\n", self.db1_info.path.display()));
+        output.push_str(&format!("  DB1: {}\n", display_path(&self.db1_info.path)));
         output.push_str(&format!(
             "       Format: {}, Size: {}, Files: {}\n",
             self.db1_info.format,
@@ -120,7 +120,7 @@ impl CompareReport {
         if let Some(ref modified) = self.db1_info.modified {
             output.push_str(&format!("       Modified: {}\n", modified));
         }
-        output.push_str(&format!("  DB2: {}\n", self.db2_info.path.display()));
+        output.push_str(&format!("  DB2: {}\n", display_path(&self.db2_info.path)));
         output.push_str(&format!(
             "       Format: {}, Size: {}, Files: {}\n",
             self.db2_info.format,
@@ -145,6 +145,10 @@ impl CompareReport {
             self.removed_files.len()
         ));
         output.push_str(&format!("  Added:      {} files\n", self.added_files.len()));
+        let skipped = self.db1_info.issues.len() + self.db2_info.issues.len();
+        if skipped > 0 {
+            output.push_str(&format!("  Skipped:    {} malformed lines\n", skipped));
+        }
 
         // Changed files section
         if !self.changed_files.is_empty() {
@@ -184,6 +188,15 @@ impl CompareReport {
             }
         }
 
+        for (label, info) in [("DB1", &self.db1_info), ("DB2", &self.db2_info)] {
+            if !info.issues.is_empty() {
+                output.push_str(&format!("\nSkipped Lines in {}:\n", label));
+                for issue in &info.issues {
+                    output.push_str(&format!("  line {}: {}\n", issue.line, issue.message));
+                }
+            }
+        }
+
         output.push('\n');
         output
     }
@@ -201,7 +214,9 @@ impl CompareReport {
         let audit_passed = self.changed_files.is_empty()
             && self.moved_files.is_empty()
             && self.removed_files.is_empty()
-            && self.added_files.is_empty();
+            && self.added_files.is_empty()
+            && self.db1_info.issues.is_empty()
+            && self.db2_info.issues.is_empty();
 
         if audit_passed {
             output.push_str("hashdeep: Audit passed\n");
@@ -276,6 +291,8 @@ impl CompareReport {
     /// Format the comparison report as JSON string
     #[cfg(feature = "reporting")]
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        use crate::path_utils::path_text;
+
         #[derive(serde::Serialize)]
         struct JsonOutput {
             metadata: Metadata,
@@ -306,6 +323,7 @@ impl CompareReport {
             size_bytes: u64,
             file_count: usize,
             modified: Option<String>,
+            issues: Vec<crate::database::DatabaseIssue>,
         }
 
         #[derive(serde::Serialize)]
@@ -337,18 +355,20 @@ impl CompareReport {
             },
             databases: Databases {
                 db1: DatabaseInfoJson {
-                    path: self.db1_info.path.display().to_string(),
+                    path: path_text(&self.db1_info.path).into_owned(),
                     format: self.db1_info.format.clone(),
                     size_bytes: self.db1_info.size_bytes,
                     file_count: self.db1_info.file_count,
                     modified: self.db1_info.modified.clone(),
+                    issues: self.db1_info.issues.clone(),
                 },
                 db2: DatabaseInfoJson {
-                    path: self.db2_info.path.display().to_string(),
+                    path: path_text(&self.db2_info.path).into_owned(),
                     format: self.db2_info.format.clone(),
                     size_bytes: self.db2_info.size_bytes,
                     file_count: self.db2_info.file_count,
                     modified: self.db2_info.modified.clone(),
+                    issues: self.db2_info.issues.clone(),
                 },
             },
             summary: Summary {
@@ -363,7 +383,7 @@ impl CompareReport {
                 .changed_files
                 .iter()
                 .map(|cf| ChangedFileJson {
-                    path: display_path(&cf.path).to_string(),
+                    path: path_text(&cf.path).into_owned(),
                     hash_db1: cf.hash_db1.clone(),
                     hash_db2: cf.hash_db2.clone(),
                 })
@@ -372,20 +392,20 @@ impl CompareReport {
                 .moved_files
                 .iter()
                 .map(|mf| MovedFileJson {
-                    from_path: display_path(&mf.from_path).to_string(),
-                    to_path: display_path(&mf.to_path).to_string(),
+                    from_path: path_text(&mf.from_path).into_owned(),
+                    to_path: path_text(&mf.to_path).into_owned(),
                     hash: mf.hash.clone(),
                 })
                 .collect(),
             removed_files: self
                 .removed_files
                 .iter()
-                .map(|p| display_path(p).to_string())
+                .map(|p| path_text(p).into_owned())
                 .collect(),
             added_files: self
                 .added_files
                 .iter()
-                .map(|p| display_path(p).to_string())
+                .map(|p| path_text(p).into_owned())
                 .collect(),
         };
 

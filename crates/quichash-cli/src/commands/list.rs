@@ -32,25 +32,31 @@ pub fn handle_list_command(json: bool) -> Result<(), HashUtilityError> {
             }
         })?;
 
-        println!("{}", json_output);
+        outln!("{}", json_output);
     } else {
-        println!("\nAvailable Hash Algorithms:\n");
-        println!(
+        outln!("\nAvailable Hash Algorithms:\n");
+        outln!(
             "{:<20} {:>12} {:>15} {:>15}",
-            "Algorithm", "Output Bits", "Post-Quantum", "Cryptographic"
+            "Algorithm",
+            "Output Bits",
+            "Post-Quantum",
+            "Cryptographic"
         );
-        println!("{}", "-".repeat(65));
+        outln!("{}", "-".repeat(65));
 
         for algo in algorithms {
             let pq_status = if algo.post_quantum { "Yes" } else { "No" };
             let crypto_status = if algo.cryptographic { "Yes" } else { "No" };
-            println!(
+            outln!(
                 "{:<20} {:>12} {:>15} {:>15}",
-                algo.name, algo.output_bits, pq_status, crypto_status
+                algo.name,
+                algo.output_bits,
+                pq_status,
+                crypto_status
             );
         }
 
-        println!();
+        outln!();
     }
 
     Ok(())

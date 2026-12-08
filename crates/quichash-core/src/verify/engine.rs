@@ -3,178 +3,57 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use super::report::{Mismatch, VerifyReport};
+use super::report::{Mismatch, VerifyFailure, VerifyReport};
 use crate::database::DatabaseEntry;
 use crate::error::HashUtilityError;
 use crate::hash::HashComputer;
-use crate::operation::{LegacyProgress as ProgressBar, LegacyProgressStyle as ProgressStyle};
 use crate::path_utils;
 
 /// Backward-compatible error name for verification operations.
 pub type VerifyError = HashUtilityError;
 
-/// Sequential verification implementation
-pub(crate) fn verify_sequential(
-    computer: &HashComputer,
-    database_canonical: HashMap<PathBuf, DatabaseEntry>,
-    current_files: HashSet<PathBuf>,
-) -> Result<VerifyReport, VerifyError> {
-    // Track results
-    let mut matches = 0;
-    let mut mismatches = Vec::new();
-    let mut missing_files = Vec::new();
-    let mut checked_files = HashSet::new();
-
-    // Create progress bar
-    let pb = ProgressBar::new(database_canonical.len() as u64);
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template(
-                "[{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} files ({percent}%) | {msg}",
-            )
-            .unwrap()
-            .progress_chars("=>-"),
-    );
-
-    // Check each file in the database
-    for (db_path, entry) in &database_canonical {
-        checked_files.insert(db_path.clone());
-
-        // Update progress bar with current file
-        let file_name = db_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown");
-        pb.set_message(format!("Verifying: {}", file_name));
-
-        if current_files.contains(db_path) {
-            // File exists, compute current hash using the mode specified in the database
-            let hash_result = if entry.fast_mode {
-                computer.compute_hash_fast(db_path, &entry.algorithm)
-            } else {
-                computer.compute_hash(db_path, &entry.algorithm)
-            };
-
-            match hash_result {
-                Ok(result) => {
-                    if result.hash == entry.hash {
-                        matches += 1;
-                    } else {
-                        mismatches.push(Mismatch {
-                            path: db_path.clone(),
-                            expected: entry.hash.clone(),
-                            actual: result.hash,
-                        });
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Warning: Failed to hash {}: {}", db_path.display(), e);
-                }
-            }
-        } else {
-            // File in database but not in filesystem
-            missing_files.push(db_path.clone());
-        }
-
-        pb.inc(1);
-    }
-
-    // Clear progress bar
-    pb.finish_and_clear();
-
-    // Find new files (in filesystem but not in database)
-    let new_files: Vec<PathBuf> = current_files
-        .iter()
-        .filter(|path| !checked_files.contains(*path))
-        .cloned()
-        .collect();
-
-    Ok(VerifyReport {
-        matches,
-        mismatches,
-        missing_files,
-        new_files,
-    })
+/// Result of checking one database entry.
+enum Outcome {
+    Match,
+    Mismatch(Mismatch),
+    Missing(PathBuf),
+    Failed(VerifyFailure),
 }
 
-/// Parallel verification implementation using rayon
-pub(crate) fn verify_parallel(
-    database_canonical: HashMap<PathBuf, DatabaseEntry>,
-    current_files: HashSet<PathBuf>,
-) -> Result<VerifyReport, VerifyError> {
-    // Create progress bar
-    let pb = ProgressBar::new(database_canonical.len() as u64);
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template(
-                "[{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} files ({percent}%) | {msg}",
-            )
-            .unwrap()
-            .progress_chars("=>-"),
-    );
-
-    enum Outcome {
-        Match,
-        Mismatch(Mismatch),
-        Missing(PathBuf),
-        Failed,
+/// Check one database entry. A file found by the walk but removed before it
+/// could be opened is reported as missing.
+fn check_entry(
+    computer: &HashComputer,
+    buffer: &mut [u8],
+    current_files: &HashSet<PathBuf>,
+    db_path: &Path,
+    entry: &DatabaseEntry,
+) -> Outcome {
+    if !current_files.contains(db_path) {
+        return Outcome::Missing(db_path.to_owned());
     }
+    match computer.compute_hash_for_worker(db_path, &entry.algorithm, entry.fast_mode, buffer) {
+        Ok((result, _)) if result.hash.eq_ignore_ascii_case(&entry.hash) => Outcome::Match,
+        Ok((result, _)) => Outcome::Mismatch(Mismatch {
+            path: db_path.to_owned(),
+            expected: entry.hash.clone(),
+            actual: result.hash,
+        }),
+        Err(HashUtilityError::FileNotFound { .. }) => Outcome::Missing(db_path.to_owned()),
+        Err(error) => Outcome::Failed(VerifyFailure {
+            path: Some(db_path.to_owned()),
+            message: error.to_string(),
+        }),
+    }
+}
 
-    let outcomes: Vec<_> = database_canonical
-        .par_iter()
-        .map_init(
-            || (HashComputer::new(), vec![0_u8; 1024 * 1024]),
-            |(computer, buffer), (db_path, entry)| {
-                let outcome = if current_files.contains(db_path) {
-                    // File exists, compute current hash using the mode specified in the database
-                    let hash_result = std::fs::metadata(db_path)
-                        .map_err(HashUtilityError::from)
-                        .and_then(|metadata| {
-                            computer.compute_hash_for_worker(
-                                db_path,
-                                &entry.algorithm,
-                                entry.fast_mode,
-                                metadata.len(),
-                                buffer,
-                            )
-                        });
-
-                    match hash_result {
-                        Ok(result) => {
-                            if result.hash == entry.hash {
-                                Outcome::Match
-                            } else {
-                                Outcome::Mismatch(Mismatch {
-                                    path: db_path.clone(),
-                                    expected: entry.hash.clone(),
-                                    actual: result.hash,
-                                })
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Warning: Failed to hash {}: {}", db_path.display(), e);
-                            Outcome::Failed
-                        }
-                    }
-                } else {
-                    Outcome::Missing(db_path.clone())
-                };
-                pb.inc(1);
-                outcome
-            },
-        )
-        .collect();
-
-    // Clear progress bar
-    pb.finish_and_clear();
-
-    // Find new files (in filesystem but not in database)
-    let new_files: Vec<PathBuf> = current_files
-        .iter()
-        .filter(|path| !database_canonical.contains_key(*path))
-        .cloned()
-        .collect();
-
+/// Fold per-entry outcomes and discovery results into a sorted report.
+fn build_report(
+    outcomes: Vec<Outcome>,
+    database_canonical: &HashMap<PathBuf, DatabaseEntry>,
+    current_files: HashSet<PathBuf>,
+    mut failures: Vec<VerifyFailure>,
+) -> VerifyReport {
     let mut matches = 0;
     let mut mismatches = Vec::new();
     let mut missing_files = Vec::new();
@@ -183,28 +62,91 @@ pub(crate) fn verify_parallel(
             Outcome::Match => matches += 1,
             Outcome::Mismatch(mismatch) => mismatches.push(mismatch),
             Outcome::Missing(path) => missing_files.push(path),
-            Outcome::Failed => {}
+            Outcome::Failed(failure) => failures.push(failure),
         }
     }
-
-    Ok(VerifyReport {
+    // Files in the filesystem but not in the database.
+    let mut new_files: Vec<PathBuf> = current_files
+        .into_iter()
+        .filter(|path| !database_canonical.contains_key(path))
+        .collect();
+    mismatches.sort_by(|left, right| left.path.cmp(&right.path));
+    missing_files.sort();
+    new_files.sort();
+    failures.sort_by(|left, right| left.path.cmp(&right.path));
+    VerifyReport {
         matches,
         mismatches,
         missing_files,
         new_files,
-    })
+        failures,
+    }
 }
 
-/// Optimized file collection using jwalk (same as scan)
-pub(crate) fn collect_files_optimized(directory: &Path) -> Result<HashSet<PathBuf>, VerifyError> {
+/// Sequential verification implementation
+pub(crate) fn verify_sequential(
+    computer: &HashComputer,
+    database_canonical: HashMap<PathBuf, DatabaseEntry>,
+    current_files: HashSet<PathBuf>,
+    failures: Vec<VerifyFailure>,
+) -> Result<VerifyReport, VerifyError> {
+    let mut buffer = vec![0_u8; computer.buffer_size()];
+    let mut entries: Vec<_> = database_canonical.iter().collect();
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+    let outcomes = entries
+        .into_iter()
+        .map(|(db_path, entry)| check_entry(computer, &mut buffer, &current_files, db_path, entry))
+        .collect();
+    Ok(build_report(
+        outcomes,
+        &database_canonical,
+        current_files,
+        failures,
+    ))
+}
+
+/// Parallel verification implementation using rayon
+pub(crate) fn verify_parallel(
+    database_canonical: HashMap<PathBuf, DatabaseEntry>,
+    current_files: HashSet<PathBuf>,
+    failures: Vec<VerifyFailure>,
+) -> Result<VerifyReport, VerifyError> {
+    let outcomes: Vec<_> = database_canonical
+        .par_iter()
+        .map_init(
+            || {
+                (
+                    HashComputer::new(),
+                    vec![0_u8; crate::hash::file::DEFAULT_BUFFER_SIZE],
+                )
+            },
+            |(computer, buffer), (db_path, entry)| {
+                check_entry(computer, buffer, &current_files, db_path, entry)
+            },
+        )
+        .collect();
+    Ok(build_report(
+        outcomes,
+        &database_canonical,
+        current_files,
+        failures,
+    ))
+}
+
+/// Collect the regular files below `directory` without following symbolic
+/// links. Entries that cannot be listed are returned as failures, because a
+/// subtree that was not listed can hide both missing and new files.
+pub(crate) fn collect_files_optimized(
+    directory: &Path,
+) -> Result<(HashSet<PathBuf>, Vec<VerifyFailure>), VerifyError> {
     use jwalk::WalkDir;
 
     let mut files = HashSet::new();
+    let mut failures = Vec::new();
     let root = directory.canonicalize().map_err(|error| {
         HashUtilityError::from_io_error(error, "scanning directory", Some(directory.to_owned()))
     })?;
 
-    // Use jwalk for fast parallel directory traversal (same configuration as scan)
     for entry_result in WalkDir::new(&root)
         .parallelism(jwalk::Parallelism::RayonNewPool(0))
         .skip_hidden(false) // Don't skip hidden files
@@ -214,22 +156,21 @@ pub(crate) fn collect_files_optimized(directory: &Path) -> Result<HashSet<PathBu
         match entry_result {
             Ok(entry) => {
                 // Only process regular files
-                if !entry.file_type().is_file() {
-                    continue;
+                if entry.file_type().is_file() {
+                    files.insert(entry.path());
                 }
-
-                let path = entry.path();
-
-                files.insert(path);
             }
-            Err(e) => {
-                // Log errors but continue processing
-                eprintln!("Warning: Error walking directory: {}", e);
+            Err(error) => {
+                let path = error.path().map(Path::to_path_buf);
+                failures.push(VerifyFailure {
+                    path,
+                    message: crate::error::walk_error(error).to_string(),
+                });
             }
         }
     }
 
-    Ok(files)
+    Ok((files, failures))
 }
 
 /// Optimized path resolution with caching to reduce canonicalization overhead

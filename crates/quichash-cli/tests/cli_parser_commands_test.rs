@@ -158,7 +158,10 @@ fn test_parse_file_as_positional() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("myfile.txt".to_string()));
+    assert_eq!(
+        cli.file.as_deref(),
+        Some(std::ffi::OsStr::new("myfile.txt"))
+    );
 }
 
 #[test]

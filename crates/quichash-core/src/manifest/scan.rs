@@ -101,11 +101,7 @@ pub fn scan_folder(
                 });
                 continue;
             }
-            Err(error) => {
-                return Err(HashUtilityError::VerificationFailed {
-                    reason: error.to_string(),
-                });
-            }
+            Err(error) => return Err(crate::error::walk_error(error)),
         };
         if !entry.file_type().is_file() {
             continue;
@@ -133,39 +129,33 @@ pub fn scan_folder(
 
     let completed = std::sync::atomic::AtomicU64::new(0);
     let processed_bytes = std::sync::atomic::AtomicU64::new(0);
-    let process = |path: &PathBuf,
-                   buffer: &mut Vec<u8>|
-     -> Result<ManifestEntry, HashUtilityError> {
-        if observer.is_cancelled() {
-            return Err(HashUtilityError::Cancelled);
-        }
-        let size = path
-            .metadata()
-            .map_err(|error| {
-                HashUtilityError::from_io_error(error, "reading metadata", Some(path.clone()))
-            })?
-            .len();
-        let digests = hash_file_mode_worker(path, &options.algorithms, options.mode, size, buffer)?;
-        let completed = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let bytes_processed =
-            processed_bytes.fetch_add(size, std::sync::atomic::Ordering::Relaxed) + size;
-        observer.on_progress(&ProgressEvent {
-            phase: ProgressPhase::Hashing,
-            completed,
-            total: Some(paths.len() as u64),
-            bytes_processed,
-            path: Some(path.clone()),
-        });
-        Ok(ManifestEntry {
-            relative_path: path
-                .strip_prefix(&canonical_root)
-                .unwrap_or(path)
-                .to_owned(),
-            size,
-            mode: options.mode,
-            digests,
-        })
-    };
+    let process =
+        |path: &PathBuf, buffer: &mut Vec<u8>| -> Result<ManifestEntry, HashUtilityError> {
+            if observer.is_cancelled() {
+                return Err(HashUtilityError::Cancelled);
+            }
+            let hashed = hash_file_mode_worker(path, &options.algorithms, options.mode, buffer)?;
+            let size = hashed.size;
+            let completed = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let bytes_processed =
+                processed_bytes.fetch_add(size, std::sync::atomic::Ordering::Relaxed) + size;
+            observer.on_progress(&ProgressEvent {
+                phase: ProgressPhase::Hashing,
+                completed,
+                total: Some(paths.len() as u64),
+                bytes_processed,
+                path: Some(path.clone()),
+            });
+            Ok(ManifestEntry {
+                relative_path: path
+                    .strip_prefix(&canonical_root)
+                    .unwrap_or(path)
+                    .to_owned(),
+                size,
+                mode: options.mode,
+                digests: hashed.digests,
+            })
+        };
 
     #[cfg(feature = "parallel")]
     let results: Vec<_> = if options.parallel {

@@ -1,3 +1,6 @@
+#[macro_use]
+mod output;
+
 mod cli;
 mod commands;
 
@@ -12,7 +15,7 @@ fn main() {
     let cli = match parse_args() {
         Ok(cli) => cli,
         Err(e) => {
-            eprintln!("Error: {}", e);
+            errln!("Error: {}", e);
             process::exit(1);
         }
     };
@@ -26,9 +29,8 @@ fn main() {
     {
         // Show full help by simulating --help flag
         use clap::CommandFactory;
-        let mut cmd = cli::Cli::command();
-        cmd.print_help().unwrap();
-        println!(); // Add newline after help
+        let help = cli::Cli::command().render_help();
+        outln!("{help}");
         process::exit(0);
     }
 
@@ -52,26 +54,32 @@ fn main() {
             hdd,
             json,
         }) => handle_verify_command(&database, &directory, !hdd, json),
-        Some(Command::Benchmark { size_mb, json }) => handle_benchmark_command(size_mb, json),
-        Some(Command::List { json }) => handle_list_command(json),
+        Some(Command::Benchmark { size_mb, json }) => {
+            handle_benchmark_command(size_mb, json).map(|()| Completion::Clean)
+        }
+        Some(Command::List { json }) => handle_list_command(json).map(|()| Completion::Clean),
         Some(Command::Compare {
             database1,
             database2,
             output,
             format,
-        }) => handle_compare_command(&database1, &database2, output.as_deref(), &format),
-        Some(Command::Version) => handle_version_command(),
+        }) => handle_compare_command(&database1, &database2, output.as_deref(), &format)
+            .map(|()| Completion::Clean),
+        Some(Command::Version) => handle_version_command().map(|()| Completion::Clean),
         Some(Command::Dedup {
             directory,
             fast,
             output,
             json,
-        }) => handle_dedup_command(&directory, fast, output.as_deref(), json),
+        }) => handle_dedup_command(&directory, fast, output.as_deref(), json)
+            .map(|()| Completion::Clean),
         Some(Command::Analyze {
             database,
             json,
             output,
-        }) => handle_analyze_command(&database, json, output.as_deref()),
+        }) => {
+            handle_analyze_command(&database, json, output.as_deref()).map(|()| Completion::Clean)
+        }
         None => {
             // No subcommand means hash mode (default)
             handle_hash_command(
@@ -82,12 +90,16 @@ fn main() {
                 cli.fast,
                 cli.json,
             )
+            .map(|()| Completion::Clean)
         }
     };
 
-    // Handle errors
-    if let Err(e) = result {
-        eprintln!("Error: {}", e);
-        process::exit(1);
+    match result {
+        Ok(Completion::Clean) => {}
+        Ok(Completion::IssuesFound) => process::exit(1),
+        Err(e) => {
+            errln!("Error: {}", e);
+            process::exit(1);
+        }
     }
 }

@@ -1,12 +1,16 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use quichash_core::error::HashUtilityError;
 use quichash_core::hash::{self, HashComputer};
-use quichash_core::wildcard;
+use quichash_core::output::{ensure_not_input, write_atomic};
+use quichash_core::path_utils::{checksum_path_field, display_path};
+
+use super::expand_pattern;
 
 /// Handle the hash command: compute and display hash(es) for a file, text, or stdin
 pub fn handle_hash_command(
-    file_pattern: Option<&str>,
+    file_pattern: Option<&OsStr>,
     text: Option<&str>,
     algorithms: &[String],
     output: Option<&Path>,
@@ -19,28 +23,21 @@ pub fn handle_hash_command(
     let results = match (file_pattern, text) {
         (Some(pattern), None) => {
             // Expand wildcard pattern to get list of files
-            let files = wildcard::expand_pattern(pattern)?;
+            let files = expand_pattern(pattern)?;
+            if let Some(output) = output {
+                let inputs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+                ensure_not_input(output, &inputs)?;
+            }
 
-            // Determine if we should show progress (only for single file)
-            let show_progress = files.len() == 1;
-
-            // Hash all matched files
+            // Hash all matched files, every algorithm in one pass per file
             let mut all_results = Vec::new();
             for file_path in files {
-                if fast {
-                    // Use fast mode for each algorithm
-                    for algorithm in algorithms {
-                        all_results.push(computer.compute_hash_fast(&file_path, algorithm)?);
-                    }
+                let file_results = if fast {
+                    computer.compute_multiple_hashes_fast(&file_path, algorithms)?
                 } else {
-                    // Use normal mode with progress bar for single large files
-                    let file_results = computer.compute_multiple_hashes_with_progress(
-                        &file_path,
-                        algorithms,
-                        show_progress,
-                    )?;
-                    all_results.extend(file_results);
-                }
+                    computer.compute_multiple_hashes(&file_path, algorithms)?
+                };
+                all_results.extend(file_results);
             }
             all_results
         }
@@ -87,14 +84,7 @@ pub fn handle_hash_command(
             fast_mode: bool,
         }
 
-        let file_count = {
-            use std::collections::HashSet;
-            results
-                .iter()
-                .map(|result| &result.file_path)
-                .collect::<HashSet<_>>()
-                .len()
-        };
+        let file_count = group_by_file(&results).len();
         let output = HashOutput {
             files: results,
             metadata: HashMetadata {
@@ -114,20 +104,13 @@ pub fn handle_hash_command(
 
         // Group results by file path for better formatting when multiple algorithms are used
         if algorithms.len() > 1 {
-            // Multiple algorithms - show algorithm name with each hash
-            use std::collections::HashMap;
-            let mut by_file: HashMap<PathBuf, Vec<&hash::HashResult>> = HashMap::new();
-            for result in &results {
-                by_file
-                    .entry(result.file_path.clone())
-                    .or_default()
-                    .push(result);
-            }
-
+            // Multiple algorithms - show algorithm name with each hash, files
+            // in the order they were hashed
+            let by_file = group_by_file(&results);
             let num_files = by_file.len();
             for (file_path, file_results) in by_file {
                 if num_files > 1 {
-                    output_lines.push(format!("{}:", file_path.display()));
+                    output_lines.push(format!("{}:", display_path(file_path)));
                 }
                 for result in file_results {
                     if num_files > 1 {
@@ -141,7 +124,7 @@ pub fn handle_hash_command(
                             "{} ({})  {}",
                             result.hash,
                             result.algorithm.to_uppercase(),
-                            result.file_path.display()
+                            display_path(&result.file_path)
                         ));
                     }
                 }
@@ -150,9 +133,13 @@ pub fn handle_hash_command(
                 }
             }
         } else {
-            // Single algorithm - use traditional format
-            for result in results {
-                output_lines.push(format!("{}  {}", result.hash, result.file_path.display()));
+            // Single algorithm - use traditional `<digest>  <name>` format.
+            // Names that would break the line are escaped the way GNU
+            // coreutils does, with a leading backslash on the line.
+            for result in &results {
+                let (name, escaped) = checksum_path_field(&result.file_path);
+                let marker = if escaped { "\\" } else { "" };
+                output_lines.push(format!("{marker}{}  {name}", result.hash));
             }
         }
 
@@ -161,14 +148,24 @@ pub fn handle_hash_command(
 
     // Write to output destination
     if let Some(output_path) = output {
-        // Write to file with better error context
-        std::fs::write(output_path, output_content).map_err(|e| {
-            HashUtilityError::from_io_error(e, "writing output", Some(output_path.to_path_buf()))
-        })?;
+        // Replace the file only once the complete output has been written
+        write_atomic(output_path, output_content.as_bytes())?;
     } else {
         // Write to stdout
-        print!("{}", output_content);
+        out!("{}", output_content);
     }
 
     Ok(())
+}
+
+/// Group consecutive results for the same file, keeping their order.
+fn group_by_file(results: &[hash::HashResult]) -> Vec<(&Path, Vec<&hash::HashResult>)> {
+    let mut groups: Vec<(&Path, Vec<&hash::HashResult>)> = Vec::new();
+    for result in results {
+        match groups.last_mut() {
+            Some((path, group)) if *path == result.file_path.as_path() => group.push(result),
+            _ => groups.push((&result.file_path, vec![result])),
+        }
+    }
+    groups
 }

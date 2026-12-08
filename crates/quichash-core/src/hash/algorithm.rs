@@ -204,7 +204,7 @@ fn parse_algorithm_case_insensitive(
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 /// Selects complete or sampled file hashing.
 pub enum HashMode {
@@ -242,12 +242,24 @@ impl DigestValue {
     }
 
     /// Decode and validate a hexadecimal digest for `algorithm`.
+    ///
+    /// Only the ASCII digits `0-9`, `a-f`, and `A-F` are accepted; signs,
+    /// whitespace, and any other character produce
+    /// [`HashUtilityError::InvalidDigest`].
     pub fn from_hex(algorithm: Algorithm, value: &str) -> Result<Self, HashUtilityError> {
+        if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(HashUtilityError::InvalidDigest {
+                algorithm: algorithm.to_string(),
+                reason: "digest contains a non-hexadecimal character".to_owned(),
+            });
+        }
+        // Every byte is an ASCII digit now, so the byte length is also the
+        // number of characters.
         if value.len() != algorithm.output_size() * 2 {
             return Err(HashUtilityError::InvalidDigest {
                 algorithm: algorithm.to_string(),
                 reason: format!(
-                    "expected {} hexadecimal characters, found {}",
+                    "expected {} hexadecimal digits, found {}",
                     algorithm.output_size() * 2,
                     value.len()
                 ),
@@ -258,14 +270,8 @@ impl DigestValue {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|pair| {
-                let text = std::str::from_utf8(pair).expect("hexadecimal text is ASCII");
-                u8::from_str_radix(text, 16).map_err(|_| HashUtilityError::InvalidDigest {
-                    algorithm: algorithm.to_string(),
-                    reason: "digest contains a non-hexadecimal character".to_owned(),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|&[high, low]| (hex_value(high) << 4) | hex_value(low))
+            .collect();
         Ok(Self { algorithm, bytes })
     }
 
@@ -277,6 +283,15 @@ impl DigestValue {
     /// Borrow the validated binary digest.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+}
+
+/// Value of one ASCII hexadecimal digit that the caller has already validated.
+fn hex_value(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        b'a'..=b'f' => digit - b'a' + 10,
+        _ => digit - b'A' + 10,
     }
 }
 

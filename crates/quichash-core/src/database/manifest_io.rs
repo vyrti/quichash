@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -81,6 +80,11 @@ pub fn read_manifest(path: &Path) -> Result<Manifest, HashUtilityError> {
 ///
 /// QuicHash rows for the same path are merged, and every declared hashdeep
 /// digest column is retained. The returned manifest is canonicalized.
+///
+/// A row that contradicts an earlier row for the same path (a different
+/// digest for the same algorithm, a different hash mode, or a different
+/// size) is treated as malformed: it is reported as an issue under
+/// [`FailurePolicy::Continue`] and the earlier row is kept.
 pub fn read_manifest_with_policy(
     path: &Path,
     failure_policy: FailurePolicy,
@@ -124,6 +128,17 @@ pub fn read_manifest_with_policy(
                 super::hashdeep::parse_manifest_hashdeep(&record, &hashdeep_algorithms)
             }
         };
+        // A row that contradicts an earlier row for the same path is an
+        // error, not a silent override.
+        let parsed = parsed.and_then(|row| {
+            match entries
+                .get(&row.0)
+                .and_then(|existing| conflict_with(existing, row.1, row.2, &row.3))
+            {
+                Some(conflict) => Err(conflict),
+                None => Ok(row),
+            }
+        });
         match parsed {
             Ok((path, size, mode, digests)) => {
                 let entry = entries
@@ -138,13 +153,11 @@ pub fn read_manifest_with_policy(
                     entry.size = size;
                 }
                 for digest in digests {
-                    if let Some(existing) = entry
+                    if !entry
                         .digests
-                        .iter_mut()
-                        .find(|item| item.algorithm == digest.algorithm)
+                        .iter()
+                        .any(|item| item.algorithm == digest.algorithm)
                     {
-                        *existing = digest;
-                    } else {
                         entry.digests.push(digest);
                     }
                 }
@@ -171,13 +184,52 @@ pub fn read_manifest_with_policy(
     Ok(ManifestRead { manifest, issues })
 }
 
+/// Explain why a further row for an already-listed path contradicts it: a
+/// different hash mode, a different non-zero size, or a different digest for
+/// the same algorithm. Rows that only repeat or add digests are compatible.
+fn conflict_with(
+    existing: &ManifestEntry,
+    size: u64,
+    mode: HashMode,
+    digests: &[DigestValue],
+) -> Option<String> {
+    let path = crate::path_utils::display_path(&existing.relative_path);
+    if existing.mode != mode {
+        return Some(format!(
+            "conflicting hash modes for '{path}': an earlier row uses a different mode"
+        ));
+    }
+    if existing.size != 0 && size != 0 && existing.size != size {
+        return Some(format!(
+            "conflicting sizes for '{path}': {} and {size}",
+            existing.size
+        ));
+    }
+    for digest in digests {
+        if let Some(other) = existing
+            .digests
+            .iter()
+            .find(|item| item.algorithm == digest.algorithm)
+            && other.as_bytes() != digest.as_bytes()
+        {
+            return Some(format!(
+                "conflicting {} digests for '{path}': {} and {}",
+                digest.algorithm,
+                other.to_hex(),
+                digest.to_hex()
+            ));
+        }
+    }
+    None
+}
+
 /// Write every manifest digest in QuicHash or hashdeep format.
 ///
 /// QuicHash output contains one row per digest. Hashdeep output contains
 /// one row per file and a column for every algorithm present in the
 /// manifest.
 pub fn write_manifest(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     manifest: &Manifest,
     format: DatabaseFormat,
 ) -> std::io::Result<()> {
@@ -213,19 +265,47 @@ pub fn write_manifest(
                 .iter()
                 .map(|algorithm| algorithm.canonical_name().to_owned())
                 .collect();
+            // Every row must fill every declared column; validate before
+            // writing anything so no partial database is produced.
+            let rows = entries
+                .iter()
+                .map(|entry| {
+                    let name = super::path_codec::path_bytes(&entry.relative_path);
+                    if name.contains(&b'\n') || name.contains(&b'\r') {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "the hashdeep format cannot represent the file name '{}', \
+                                 which contains a line break",
+                                crate::path_utils::display_path(&entry.relative_path)
+                            ),
+                        ));
+                    }
+                    algorithms
+                        .iter()
+                        .map(|algorithm| {
+                            entry
+                                .digests
+                                .iter()
+                                .find(|digest| digest.algorithm == *algorithm)
+                                .map(DigestValue::to_hex)
+                                .ok_or_else(|| {
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::InvalidInput,
+                                        format!(
+                                            "the hashdeep format needs the same algorithms for \
+                                             every file, but '{}' has no {} digest",
+                                            crate::path_utils::display_path(&entry.relative_path),
+                                            algorithm
+                                        ),
+                                    )
+                                })
+                        })
+                        .collect::<std::io::Result<Vec<_>>>()
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
             super::hashdeep::write_hashdeep_header(writer, &names)?;
-            for entry in entries {
-                let hashes: Vec<_> = algorithms
-                    .iter()
-                    .map(|algorithm| {
-                        entry
-                            .digests
-                            .iter()
-                            .find(|digest| digest.algorithm == *algorithm)
-                            .map(DigestValue::to_hex)
-                            .unwrap_or_default()
-                    })
-                    .collect();
+            for (entry, hashes) in entries.into_iter().zip(rows) {
                 super::hashdeep::write_hashdeep_entry(
                     writer,
                     entry.size,
@@ -240,10 +320,9 @@ pub fn write_manifest(
 
 /// Write a manifest to its canonical database path.
 ///
-/// The returned path is the actual file created. Compressed output is
-/// written first as a plain `.qh` file and removed only after the `.qh.zst`
-/// file has been completed successfully. This leaves the readable plain
-/// database in place if compression fails.
+/// The returned path is the actual file created. The database is written to
+/// a temporary file in the same directory and renamed into place only once it
+/// is complete, so a failure never truncates an existing database.
 pub fn write_manifest_file(
     requested_path: &Path,
     manifest: &Manifest,
@@ -256,17 +335,10 @@ pub fn write_manifest_file(
         super::compression::write_compressed_manifest(&final_path, manifest)?;
         return Ok(final_path);
     }
-    let plain_path = super::compression::canonical_output_path(requested_path, format, false)?;
-    let mut file = File::create(&plain_path).map_err(|error| {
-        HashUtilityError::from_io_error(error, "creating database", Some(plain_path.clone()))
-    })?;
+    let mut file = crate::output::AtomicFile::create(&final_path)?;
     write_manifest(&mut file, manifest, format).map_err(|error| {
-        HashUtilityError::from_io_error(error, "writing database", Some(plain_path.clone()))
+        HashUtilityError::from_io_error(error, "writing database", Some(final_path.clone()))
     })?;
-    file.flush().map_err(|error| {
-        HashUtilityError::from_io_error(error, "flushing database", Some(plain_path.clone()))
-    })?;
-    drop(file);
-
-    Ok(plain_path)
+    file.commit()?;
+    Ok(final_path)
 }

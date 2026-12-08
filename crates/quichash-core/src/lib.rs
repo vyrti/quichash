@@ -26,6 +26,7 @@ pub mod hash;
 pub mod ignore_handler;
 pub mod manifest;
 pub mod operation;
+pub mod output;
 pub mod path_utils;
 #[cfg(feature = "filesystem")]
 pub mod scan;

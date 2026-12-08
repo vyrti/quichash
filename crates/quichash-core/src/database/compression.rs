@@ -1,4 +1,6 @@
 use std::fs::File;
+#[cfg(any(feature = "zstd", feature = "filesystem"))]
+use std::io::Write;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -8,6 +10,8 @@ use structured_zstd::decoding::StreamingDecoder;
 use structured_zstd::encoding::{CompressionLevel, StreamingEncoder};
 
 use crate::error::HashUtilityError;
+#[cfg(any(feature = "zstd", feature = "filesystem"))]
+use crate::output::AtomicFile;
 
 use super::DatabaseFormat;
 use crate::manifest::Manifest;
@@ -55,8 +59,9 @@ pub fn is_compressed(path: &Path) -> bool {
 ///
 /// The input must contain QuicHash rows and must not already be compressed.
 /// The output path is normalized to `.qh.zst`. When the `zstd` feature is
-/// disabled, this returns an explanatory error. Compression failures never
-/// remove the input file and clean up a newly-created partial output file.
+/// disabled, this returns an explanatory error. The output is written to a
+/// temporary file first, so a failure never removes the input file or an
+/// existing `.qh.zst` file.
 #[cfg(feature = "zstd")]
 pub fn compress_database(input_path: &Path) -> Result<PathBuf, HashUtilityError> {
     if is_compressed(input_path) {
@@ -83,45 +88,51 @@ pub fn compress_database(input_path: &Path) -> Result<PathBuf, HashUtilityError>
     })?;
 
     let output_path = canonical_output_path(input_path, DatabaseFormat::Quichash, true)?;
-
-    // Create compressed output file
-    let output_file = File::create(&output_path).map_err(|e| {
-        HashUtilityError::from_io_error(
-            e,
-            "creating compressed database",
-            Some(output_path.clone()),
-        )
-    })?;
-
-    // Create Zstandard encoder with default compression level (3)
-    let mut encoder = StreamingEncoder::new(output_file, CompressionLevel::from_level(3));
-
-    // Copy data through the encoder
+    let output = AtomicFile::create(&output_path)?;
     let mut reader = BufReader::new(input_file);
-    let compression_result = (|| {
-        std::io::copy(&mut reader, &mut encoder).map_err(|e| {
+    let output = compress_into(output, &output_path, |encoder| {
+        std::io::copy(&mut reader, encoder).map(drop).map_err(|e| {
             HashUtilityError::from_io_error(
                 e,
                 "compressing database",
                 Some(input_path.to_path_buf()),
             )
-        })?;
+        })
+    })?;
+    output.commit()
+}
 
-        encoder.finish().map_err(|e| {
-            HashUtilityError::from_io_error(
-                std::io::Error::other(e.to_string()),
-                "finalizing compression",
-                Some(output_path.clone()),
-            )
-        })?;
-        Ok::<(), HashUtilityError>(())
-    })();
-    if let Err(error) = compression_result {
-        let _ = std::fs::remove_file(&output_path);
-        return Err(error);
-    }
+/// Run `write` against a Zstandard encoder that writes into `output`, then
+/// finish the frame and return `output` for committing.
+#[cfg(feature = "zstd")]
+pub(crate) fn compress_into(
+    output: AtomicFile,
+    output_path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> Result<(), HashUtilityError>,
+) -> Result<AtomicFile, HashUtilityError> {
+    let mut encoder = StreamingEncoder::new(output, CompressionLevel::from_level(3));
+    write(&mut encoder)?;
+    encoder.finish().map_err(|error| {
+        HashUtilityError::from_io_error(
+            std::io::Error::other(error.to_string()),
+            "finalizing compressed database",
+            Some(output_path.to_owned()),
+        )
+    })
+}
 
-    Ok(output_path)
+#[cfg(all(not(feature = "zstd"), feature = "filesystem"))]
+pub(crate) fn compress_into(
+    _output: AtomicFile,
+    output_path: &Path,
+    _write: impl FnOnce(&mut dyn Write) -> Result<(), HashUtilityError>,
+) -> Result<AtomicFile, HashUtilityError> {
+    Err(HashUtilityError::InvalidArguments {
+        message: format!(
+            "writing '{}' requires the 'zstd' Cargo feature",
+            output_path.display()
+        ),
+    })
 }
 
 /// Write a manifest directly through Zstandard, avoiding a complete temporary
@@ -131,36 +142,19 @@ pub(crate) fn write_compressed_manifest(
     output_path: &Path,
     manifest: &Manifest,
 ) -> Result<(), HashUtilityError> {
-    let output_file = File::create(output_path).map_err(|error| {
-        HashUtilityError::from_io_error(
-            error,
-            "creating compressed database",
-            Some(output_path.to_owned()),
-        )
-    })?;
-    let mut encoder = StreamingEncoder::new(output_file, CompressionLevel::from_level(3));
-    let result = (|| {
-        super::manifest_io::write_manifest(&mut encoder, manifest, DatabaseFormat::Quichash)
-            .map_err(|error| {
+    let output = AtomicFile::create(output_path)?;
+    let output = compress_into(output, output_path, |encoder| {
+        super::manifest_io::write_manifest(encoder, manifest, DatabaseFormat::Quichash).map_err(
+            |error| {
                 HashUtilityError::from_io_error(
                     error,
                     "writing compressed database",
                     Some(output_path.to_owned()),
                 )
-            })?;
-        encoder.finish().map_err(|error| {
-            HashUtilityError::from_io_error(
-                std::io::Error::other(error.to_string()),
-                "finalizing compressed database",
-                Some(output_path.to_owned()),
-            )
-        })?;
-        Ok::<(), HashUtilityError>(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(output_path);
-    }
-    result
+            },
+        )
+    })?;
+    output.commit().map(drop)
 }
 
 #[cfg(not(feature = "zstd"))]

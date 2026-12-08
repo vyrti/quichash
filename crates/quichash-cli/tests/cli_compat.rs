@@ -49,8 +49,10 @@ fn cli_verifies_every_hashdeep_digest() {
         .arg(temporary.path())
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
+    // Detected changes must be visible to scripts through the exit status.
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

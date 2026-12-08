@@ -6,7 +6,7 @@ pub fn handle_benchmark_command(size_mb: usize, json: bool) -> Result<(), HashUt
     let engine = BenchmarkEngine::new();
 
     if !json {
-        println!("Running benchmarks with {} MB of test data...", size_mb);
+        outln!("Running benchmarks with {} MB of test data...", size_mb);
     }
 
     // Run benchmarks
@@ -43,7 +43,7 @@ pub fn handle_benchmark_command(size_mb: usize, json: bool) -> Result<(), HashUt
             }
         })?;
 
-        println!("{}", json_output);
+        outln!("{}", json_output);
     } else {
         // Display results in plain text
         display_benchmark_results(&results);
@@ -54,7 +54,7 @@ pub fn handle_benchmark_command(size_mb: usize, json: bool) -> Result<(), HashUt
 
 fn display_benchmark_results(results: &[benchmark::BenchmarkResult]) {
     if results.is_empty() {
-        println!("No benchmark results to display.");
+        outln!("No benchmark results to display.");
         return;
     }
     let mut sorted = results.to_vec();
@@ -64,10 +64,10 @@ fn display_benchmark_results(results: &[benchmark::BenchmarkResult]) {
             .partial_cmp(&left.throughput_mbps)
             .unwrap()
     });
-    println!("\n{:<20} {:>15}", "Algorithm", "Throughput (MB/s)");
-    println!("{}", "-".repeat(37));
+    outln!("\n{:<20} {:>15}", "Algorithm", "Throughput (MB/s)");
+    outln!("{}", "-".repeat(37));
     for result in sorted {
-        println!("{:<20} {:>15.2}", result.algorithm, result.throughput_mbps);
+        outln!("{:<20} {:>15.2}", result.algorithm, result.throughput_mbps);
     }
-    println!();
+    outln!();
 }

@@ -24,9 +24,58 @@ pub fn normalize_path_string(path_str: &str) -> String {
 ///
 /// Valid UTF-8 is returned unchanged. Bytes that are not valid UTF-8 are shown
 /// as `\xHH` instead of U+FFFD, so names that differ only in those bytes stay
-/// distinguishable.
+/// distinguishable. Control characters are escaped (`\n`, `\r`, `\t`, or a
+/// hexadecimal escape), so a file name cannot forge additional report lines
+/// or emit terminal escape sequences.
 pub fn display_path(path: &Path) -> std::borrow::Cow<'_, str> {
     crate::database::path_codec::display_path(path)
+}
+
+/// Text form of a path for structured output such as JSON.
+///
+/// Valid UTF-8 is returned unchanged and other bytes are written as `\xHH`.
+/// Unlike [`display_path`], control characters are kept, because structured
+/// formats escape them themselves.
+pub fn path_text(path: &Path) -> std::borrow::Cow<'_, str> {
+    crate::database::path_codec::path_text(path)
+}
+
+/// Format a path as the name field of a `<digest>  <name>` checksum line,
+/// following the GNU coreutils convention.
+///
+/// Returns the field and whether the line must start with a backslash. A
+/// name containing a line break, or bytes that are not valid UTF-8, is
+/// escaped (`\\`, `\n`, `\r`, and `\xHH`); any other name is returned
+/// unchanged, so it cannot split the line or be misread.
+pub fn checksum_path_field(path: &Path) -> (std::borrow::Cow<'_, str>, bool) {
+    crate::database::path_codec::encode_quichash_path(path)
+}
+
+/// Serde helper that serializes a path with [`path_text`].
+///
+/// Serde's own implementation fails on a path that is not valid UTF-8, which
+/// would abort a whole JSON report because of one file name.
+pub fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path_text(path))
+}
+
+/// Serde helper that serializes an optional path with [`path_text`].
+pub fn serialize_optional_path<S: serde::Serializer>(
+    path: &Option<PathBuf>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(path) => serializer.serialize_some(&*path_text(path)),
+        None => serializer.serialize_none(),
+    }
+}
+
+/// Serde helper that serializes a list of paths with [`path_text`].
+pub fn serialize_paths<S: serde::Serializer>(
+    paths: &[PathBuf],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(paths.iter().map(|path| path_text(path)))
 }
 
 /// Parse a path from a database entry, handling mixed separators
@@ -84,6 +133,11 @@ pub fn get_relative_path_cached(path: &Path, canonical_base: &Path) -> io::Resul
 /// Resolve a path that may be relative or absolute
 /// If relative, resolves against the provided base directory.
 /// If the raw resolved path does not exist, tries a separator-converted fallback.
+///
+/// On Unix the fallback applies only to paths that use backslashes and no
+/// forward slash, as a database written on Windows does. A Unix name that
+/// legitimately contains a backslash, inside a directory, is therefore never
+/// redirected to a different file.
 pub fn resolve_path(path: &Path, base_dir: &Path) -> PathBuf {
     let resolved = if path.is_absolute() {
         path.to_path_buf()
@@ -97,7 +151,7 @@ pub fn resolve_path(path: &Path, base_dir: &Path) -> PathBuf {
 
     if let Some(path_str) = path.to_str() {
         #[cfg(not(windows))]
-        if path_str.contains('\\') {
+        if path_str.contains('\\') && !path_str.contains('/') {
             let fallback_str = path_str.replace('\\', "/");
             let fallback = if Path::new(&fallback_str).is_absolute() {
                 PathBuf::from(&fallback_str)
@@ -128,6 +182,10 @@ pub fn resolve_path(path: &Path, base_dir: &Path) -> PathBuf {
 
 /// Clean a path by removing redundant components like "." and ".."
 /// This provides a normalized form without requiring the path to exist
+///
+/// The result is purely lexical: `a/link/..` becomes `a` even when `link` is
+/// a symbolic link to another directory, so it can name a different file
+/// than the original path. Canonicalize paths that exist instead.
 #[allow(dead_code)]
 pub fn clean_path(path: &Path) -> PathBuf {
     let mut components = Vec::new();

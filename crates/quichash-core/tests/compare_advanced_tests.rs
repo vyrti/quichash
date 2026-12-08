@@ -10,18 +10,18 @@ fn test_compare_complex_scenario() {
     let db2_path = "test_compare_complex_db2.txt";
 
     // Complex scenario with unchanged, changed, removed, added, and duplicates
-    let content1 = "hash_unchanged  sha256  normal  unchanged.txt\n\
-                    hash_old  sha256  normal  changed.txt\n\
-                    hash_removed  sha256  normal  removed.txt\n\
-                    hash_dup  sha256  normal  dup1.txt\n\
-                    hash_dup  sha256  normal  dup2.txt\n";
+    let content1 = "ccbbdda87581f4a0d4b3e05aab2fa75ea9d669f2fd8e09b08116be3ffe459b79  sha256  normal  unchanged.txt\n\
+                    a5551c954983f5060f6ede017430beeb43bc3176910ae0d3b438e9c5d56a91bb  sha256  normal  changed.txt\n\
+                    29a274ee8fb51e6551c537223c634ea451c922a97a6b8a4877b4e5d8fe8b5270  sha256  normal  removed.txt\n\
+                    f27f3db583b7ffc53a6c5aabab1f900ef4b6bccd70fcd1671627ae297b5406d9  sha256  normal  dup1.txt\n\
+                    f27f3db583b7ffc53a6c5aabab1f900ef4b6bccd70fcd1671627ae297b5406d9  sha256  normal  dup2.txt\n";
 
-    let content2 = "hash_unchanged  sha256  normal  unchanged.txt\n\
-                    hash_new  sha256  normal  changed.txt\n\
-                    hash_added  sha256  normal  added.txt\n\
-                    hash_dup2  sha256  normal  dup3.txt\n\
-                    hash_dup2  sha256  normal  dup4.txt\n\
-                    hash_dup2  sha256  normal  dup5.txt\n";
+    let content2 = "ccbbdda87581f4a0d4b3e05aab2fa75ea9d669f2fd8e09b08116be3ffe459b79  sha256  normal  unchanged.txt\n\
+                    6b812b661420b008c2570fd013d22b7a3dfbc034d2ca2e02cbd8bcef88bf6877  sha256  normal  changed.txt\n\
+                    576964f504783c22c4adf4530f797af78cc12f06e5240eb4371345f74ca2945c  sha256  normal  added.txt\n\
+                    3f8df690bf6b8e9f324fa1cf7cf2c8d7ac7946e733d180d4402f44a06d6db6db  sha256  normal  dup3.txt\n\
+                    3f8df690bf6b8e9f324fa1cf7cf2c8d7ac7946e733d180d4402f44a06d6db6db  sha256  normal  dup4.txt\n\
+                    3f8df690bf6b8e9f324fa1cf7cf2c8d7ac7946e733d180d4402f44a06d6db6db  sha256  normal  dup5.txt\n";
 
     fs::write(db1_path, content1).unwrap();
     fs::write(db2_path, content2).unwrap();
@@ -43,8 +43,14 @@ fn test_compare_complex_scenario() {
     // Check changed file
     let changed = &report.changed_files[0];
     assert_eq!(changed.path, PathBuf::from("changed.txt"));
-    assert_eq!(changed.hash_db1, "hash_old");
-    assert_eq!(changed.hash_db2, "hash_new");
+    assert_eq!(
+        changed.hash_db1,
+        "a5551c954983f5060f6ede017430beeb43bc3176910ae0d3b438e9c5d56a91bb"
+    );
+    assert_eq!(
+        changed.hash_db2,
+        "6b812b661420b008c2570fd013d22b7a3dfbc034d2ca2e02cbd8bcef88bf6877"
+    );
 
     // Check duplicates
     assert_eq!(report.duplicates_db1[0].count, 2);
@@ -60,7 +66,7 @@ fn test_find_duplicates_no_duplicates() {
     db.insert(
         PathBuf::from("file1.txt"),
         DatabaseEntry {
-            hash: "hash1".to_string(),
+            hash: "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e".to_string(),
             algorithm: "sha256".to_string(),
             fast_mode: false,
         },
@@ -68,7 +74,7 @@ fn test_find_duplicates_no_duplicates() {
     db.insert(
         PathBuf::from("file2.txt"),
         DatabaseEntry {
-            hash: "hash2".to_string(),
+            hash: "e7bf382f6e5915b3f88619b866223ebf1d51c4c5321cccde2e9ff700a3259086".to_string(),
             algorithm: "sha256".to_string(),
             fast_mode: false,
         },
@@ -84,7 +90,7 @@ fn test_find_duplicates_with_duplicates() {
     db.insert(
         PathBuf::from("file1.txt"),
         DatabaseEntry {
-            hash: "hash_dup".to_string(),
+            hash: "f27f3db583b7ffc53a6c5aabab1f900ef4b6bccd70fcd1671627ae297b5406d9".to_string(),
             algorithm: "sha256".to_string(),
             fast_mode: false,
         },
@@ -92,7 +98,7 @@ fn test_find_duplicates_with_duplicates() {
     db.insert(
         PathBuf::from("file2.txt"),
         DatabaseEntry {
-            hash: "hash_dup".to_string(),
+            hash: "f27f3db583b7ffc53a6c5aabab1f900ef4b6bccd70fcd1671627ae297b5406d9".to_string(),
             algorithm: "sha256".to_string(),
             fast_mode: false,
         },
@@ -100,7 +106,7 @@ fn test_find_duplicates_with_duplicates() {
     db.insert(
         PathBuf::from("file3.txt"),
         DatabaseEntry {
-            hash: "hash_unique".to_string(),
+            hash: "95cf662c0ae093f43d36c7a36e2d11be43d40a54d595dc46af69edd29eb7d323".to_string(),
             algorithm: "sha256".to_string(),
             fast_mode: false,
         },
@@ -110,7 +116,10 @@ fn test_find_duplicates_with_duplicates() {
     assert_eq!(duplicates.len(), 1);
 
     let dup_group = &duplicates[0];
-    assert_eq!(dup_group.hash, "hash_dup");
+    assert_eq!(
+        dup_group.hash,
+        "f27f3db583b7ffc53a6c5aabab1f900ef4b6bccd70fcd1671627ae297b5406d9"
+    );
     assert_eq!(dup_group.count, 2);
     assert_eq!(dup_group.paths.len(), 2);
 }
@@ -122,14 +131,14 @@ fn test_compare_compressed_databases() {
     let db1_plain = "test_compare_compressed_db1_plain.txt";
     let db2_plain = "test_compare_compressed_db2_plain.txt";
 
-    let content1 = "hash1  sha256  normal  file1.txt\n\
-                    hash2  sha256  normal  file2.txt\n\
-                    hash3  sha256  normal  file3.txt\n";
+    let content1 = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  file1.txt\n\
+                    e7bf382f6e5915b3f88619b866223ebf1d51c4c5321cccde2e9ff700a3259086  sha256  normal  file2.txt\n\
+                    42caa4abb7b60f8f914e5bfb8e6511d7d9bd9817de719b74251755d97fe97bf1  sha256  normal  file3.txt\n";
 
-    let content2 = "hash1  sha256  normal  file1.txt\n\
-                    hash2_modified  sha256  normal  file2.txt\n\
-                    hash3  sha256  normal  file3.txt\n\
-                    hash4  sha256  normal  file4.txt\n";
+    let content2 = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  file1.txt\n\
+                    c2e6f89898f298c92ca392a5f6b730043e90fed2475ed763dbaa59ce2fd35c13  sha256  normal  file2.txt\n\
+                    42caa4abb7b60f8f914e5bfb8e6511d7d9bd9817de719b74251755d97fe97bf1  sha256  normal  file3.txt\n\
+                    1c27099b3b84b13d0e3fbd299ba93ae7853ec1d0d3a4e5daa89e68b7ad59d7cb  sha256  normal  file4.txt\n";
 
     fs::write(db1_plain, content1).unwrap();
     fs::write(db2_plain, content2).unwrap();
@@ -181,13 +190,13 @@ fn test_compare_report_summary_correctness() {
     let db1_path = "test_compare_summary_db1.txt";
     let db2_path = "test_compare_summary_db2.txt";
 
-    let content1 = "hash1  sha256  normal  unchanged.txt\n\
-                    hash2  sha256  normal  changed.txt\n\
-                    hash3  sha256  normal  removed.txt\n";
+    let content1 = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  unchanged.txt\n\
+                    e7bf382f6e5915b3f88619b866223ebf1d51c4c5321cccde2e9ff700a3259086  sha256  normal  changed.txt\n\
+                    42caa4abb7b60f8f914e5bfb8e6511d7d9bd9817de719b74251755d97fe97bf1  sha256  normal  removed.txt\n";
 
-    let content2 = "hash1  sha256  normal  unchanged.txt\n\
-                    hash_new  sha256  normal  changed.txt\n\
-                    hash4  sha256  normal  added.txt\n";
+    let content2 = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  unchanged.txt\n\
+                    6b812b661420b008c2570fd013d22b7a3dfbc034d2ca2e02cbd8bcef88bf6877  sha256  normal  changed.txt\n\
+                    1c27099b3b84b13d0e3fbd299ba93ae7853ec1d0d3a4e5daa89e68b7ad59d7cb  sha256  normal  added.txt\n";
 
     fs::write(db1_path, content1).unwrap();
     fs::write(db2_path, content2).unwrap();
@@ -219,13 +228,13 @@ fn test_to_hashdeep_format() {
     let db1_path = "test_hashdeep_format_db1.txt";
     let db2_path = "test_hashdeep_format_db2.txt";
 
-    let content1 = "hash1  sha256  normal  unchanged.txt\n\
-                    hash_old  sha256  normal  changed.txt\n\
-                    hash_removed  sha256  normal  removed.txt\n";
+    let content1 = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  unchanged.txt\n\
+                    a5551c954983f5060f6ede017430beeb43bc3176910ae0d3b438e9c5d56a91bb  sha256  normal  changed.txt\n\
+                    29a274ee8fb51e6551c537223c634ea451c922a97a6b8a4877b4e5d8fe8b5270  sha256  normal  removed.txt\n";
 
-    let content2 = "hash1  sha256  normal  unchanged.txt\n\
-                    hash_new  sha256  normal  changed.txt\n\
-                    hash_added  sha256  normal  added.txt\n";
+    let content2 = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  unchanged.txt\n\
+                    6b812b661420b008c2570fd013d22b7a3dfbc034d2ca2e02cbd8bcef88bf6877  sha256  normal  changed.txt\n\
+                    576964f504783c22c4adf4530f797af78cc12f06e5240eb4371345f74ca2945c  sha256  normal  added.txt\n";
 
     fs::write(db1_path, content1).unwrap();
     fs::write(db2_path, content2).unwrap();
@@ -250,9 +259,15 @@ fn test_to_hashdeep_format() {
     assert!(hashdeep_output.contains("Modified files:"));
     assert!(hashdeep_output.contains("changed.txt"));
     assert!(hashdeep_output.contains("Known hash:"));
-    assert!(hashdeep_output.contains("hash_old"));
+    assert!(
+        hashdeep_output
+            .contains("a5551c954983f5060f6ede017430beeb43bc3176910ae0d3b438e9c5d56a91bb")
+    );
     assert!(hashdeep_output.contains("Computed hash:"));
-    assert!(hashdeep_output.contains("hash_new"));
+    assert!(
+        hashdeep_output
+            .contains("6b812b661420b008c2570fd013d22b7a3dfbc034d2ca2e02cbd8bcef88bf6877")
+    );
 
     // Verify new file entry
     assert!(hashdeep_output.contains("New files:"));
@@ -272,8 +287,8 @@ fn test_to_hashdeep_format_audit_passed() {
     let db2_path = "test_hashdeep_audit_passed_db2.txt";
 
     // Identical databases should result in audit passed
-    let content = "hash1  sha256  normal  file1.txt\n\
-                   hash2  sha256  normal  file2.txt\n";
+    let content = "af316ecb91a8ee7ae99210702b2d4758f30cdde3bf61e3d8e787d74681f90a6e  sha256  normal  file1.txt\n\
+                   e7bf382f6e5915b3f88619b866223ebf1d51c4c5321cccde2e9ff700a3259086  sha256  normal  file2.txt\n";
 
     fs::write(db1_path, content).unwrap();
     fs::write(db2_path, content).unwrap();

@@ -8,6 +8,7 @@ fn sample_compare_report(has_differences: bool) -> CompareReport {
         size_bytes: 1024 * 1024 * 5, // 5MB
         file_count: 10,
         modified: Some("2026-01-01T00:00:00Z".to_string()),
+        issues: Vec::new(),
     };
     let db2_info = DatabaseInfo {
         path: PathBuf::from("/tmp/db2.qh"),
@@ -15,6 +16,7 @@ fn sample_compare_report(has_differences: bool) -> CompareReport {
         size_bytes: 1024 * 1024 * 6, // 6MB
         file_count: 10,
         modified: Some("2026-01-02T00:00:00Z".to_string()),
+        issues: Vec::new(),
     };
 
     if !has_differences {

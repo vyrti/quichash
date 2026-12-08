@@ -6,11 +6,22 @@ use crate::path_utils::display_path;
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Mismatch {
     /// File whose digest differs.
+    #[serde(serialize_with = "crate::path_utils::serialize_path")]
     pub path: PathBuf,
     /// Digest stored in the database.
     pub expected: String,
     /// Digest recomputed from the file.
     pub actual: String,
+}
+
+/// A file, directory, or database line that could not be verified.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VerifyFailure {
+    /// File, directory, or database the failure concerns, when known.
+    #[serde(serialize_with = "crate::path_utils::serialize_optional_path")]
+    pub path: Option<PathBuf>,
+    /// Human-readable description of the failure.
+    pub message: String,
 }
 
 /// Report of verification results
@@ -21,21 +32,34 @@ pub struct VerifyReport {
     /// Files whose expected and actual digests differ.
     pub mismatches: Vec<Mismatch>,
     /// Database paths missing from the verified directory.
+    #[serde(serialize_with = "crate::path_utils::serialize_paths")]
     pub missing_files: Vec<PathBuf>,
     /// Directory paths absent from the database.
+    #[serde(serialize_with = "crate::path_utils::serialize_paths")]
     pub new_files: Vec<PathBuf>,
+    /// Files that could not be read or hashed, directories that could not be
+    /// listed, and malformed database lines. Any failure means verification
+    /// is incomplete.
+    pub failures: Vec<VerifyFailure>,
 }
 
 impl VerifyReport {
+    /// Whether verification found any difference or could not check
+    /// everything: mismatches, missing files, new files, or failures.
+    pub fn has_issues(&self) -> bool {
+        !self.mismatches.is_empty()
+            || !self.missing_files.is_empty()
+            || !self.new_files.is_empty()
+            || !self.failures.is_empty()
+    }
+
     /// Legacy display hook retained for API compatibility.
     ///
     /// The reusable core performs no terminal output. Consume the public report
     /// fields and render them in the embedding application.
     pub fn display(&self) {
         // Determine overall status
-        let has_issues = !self.mismatches.is_empty()
-            || !self.missing_files.is_empty()
-            || !self.new_files.is_empty();
+        let has_issues = self.has_issues();
 
         // Display clear status banner
         println!("\n================================================================");
@@ -52,6 +76,7 @@ impl VerifyReport {
         println!("  Mismatches:     {}", self.mismatches.len());
         println!("  Missing files:  {}", self.missing_files.len());
         println!("  New files:      {}", self.new_files.len());
+        println!("  Failures:       {}", self.failures.len());
 
         // If everything is good, show success message and return
         if !has_issues {
@@ -90,6 +115,17 @@ impl VerifyReport {
             println!("(in filesystem but not in database)");
             for path in &self.new_files {
                 println!("  + {}", display_path(path));
+            }
+            println!("----------------------------------------------------------------");
+        }
+
+        if !self.failures.is_empty() {
+            println!("\n--- Failures ({}) ---", self.failures.len());
+            for failure in &self.failures {
+                match &failure.path {
+                    Some(path) => println!("  ! {}: {}", display_path(path), failure.message),
+                    None => println!("  ! {}", failure.message),
+                }
             }
             println!("----------------------------------------------------------------");
         }

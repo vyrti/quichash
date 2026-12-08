@@ -66,6 +66,12 @@ pub enum HashUtilityError {
         reason: String,
     },
 
+    /// A file changed while it was being read, so no consistent digest exists.
+    FileChanged {
+        /// File whose size or modification time changed during hashing.
+        path: PathBuf,
+    },
+
     /// Cooperative cancellation requested by an embedding application.
     Cancelled,
 
@@ -127,14 +133,22 @@ impl fmt::Display for HashUtilityError {
         match self {
             // File system errors
             HashUtilityError::FileNotFound { path } => {
-                writeln!(f, "File not found: {}", path.display())?;
+                writeln!(
+                    f,
+                    "File not found: {}",
+                    crate::path_utils::display_path(path)
+                )?;
                 write!(
                     f,
                     "Suggestion: Check that the file path is correct and the file exists"
                 )
             }
             HashUtilityError::DirectoryNotFound { path } => {
-                writeln!(f, "Directory not found: {}", path.display())?;
+                writeln!(
+                    f,
+                    "Directory not found: {}",
+                    crate::path_utils::display_path(path)
+                )?;
                 write!(
                     f,
                     "Suggestion: Check that the directory path is correct and the directory exists"
@@ -145,7 +159,7 @@ impl fmt::Display for HashUtilityError {
                     f,
                     "Permission denied while {} file: {}",
                     operation,
-                    path.display()
+                    crate::path_utils::display_path(path)
                 )?;
                 write!(
                     f,
@@ -162,7 +176,7 @@ impl fmt::Display for HashUtilityError {
                         f,
                         "I/O error while {} file {}: {}",
                         operation,
-                        p.display(),
+                        crate::path_utils::display_path(p),
                         source
                     )?;
                 } else {
@@ -192,7 +206,7 @@ impl fmt::Display for HashUtilityError {
                     f,
                     "Failed to compute {} hash for {}: {}",
                     algorithm,
-                    path.display(),
+                    crate::path_utils::display_path(path),
                     reason
                 )?;
                 write!(
@@ -200,11 +214,26 @@ impl fmt::Display for HashUtilityError {
                     "Suggestion: Check that the file is readable and not corrupted"
                 )
             }
+            HashUtilityError::FileChanged { path } => {
+                writeln!(
+                    f,
+                    "File changed while it was being read: {}",
+                    crate::path_utils::display_path(path)
+                )?;
+                write!(
+                    f,
+                    "Suggestion: Retry once the file is no longer being modified"
+                )
+            }
             HashUtilityError::Cancelled => write!(f, "Operation cancelled"),
 
             // Database errors
             HashUtilityError::DatabaseNotFound { path } => {
-                writeln!(f, "Hash database file not found: {}", path.display())?;
+                writeln!(
+                    f,
+                    "Hash database file not found: {}",
+                    crate::path_utils::display_path(path)
+                )?;
                 write!(
                     f,
                     "Suggestion: Create a database first using the 'scan' command"
@@ -214,7 +243,7 @@ impl fmt::Display for HashUtilityError {
                 writeln!(
                     f,
                     "Error parsing database {} at line {}: {}",
-                    path.display(),
+                    crate::path_utils::display_path(path),
                     line,
                     reason
                 )?;
@@ -227,13 +256,17 @@ impl fmt::Display for HashUtilityError {
                 writeln!(
                     f,
                     "Failed to write to database {}: {}",
-                    path.display(),
+                    crate::path_utils::display_path(path),
                     reason
                 )?;
                 write!(f, "Suggestion: Check disk space and write permissions")
             }
             HashUtilityError::EmptyDatabase { path } => {
-                writeln!(f, "Database file is empty: {}", path.display())?;
+                writeln!(
+                    f,
+                    "Database file is empty: {}",
+                    crate::path_utils::display_path(path)
+                )?;
                 write!(
                     f,
                     "Suggestion: Ensure the database contains at least one hash entry"
@@ -324,6 +357,21 @@ impl HashUtilityError {
                 source: err,
             },
         }
+    }
+}
+
+/// Convert a directory-walk failure, keeping the path it concerns.
+#[cfg(feature = "filesystem")]
+pub(crate) fn walk_error(error: jwalk::Error) -> HashUtilityError {
+    let path = error.path().map(std::path::Path::to_path_buf);
+    let message = error.to_string();
+    match error.into_io_error() {
+        Some(source) => HashUtilityError::from_io_error(source, "reading directory", path),
+        None => HashUtilityError::IoError {
+            path,
+            operation: "walking directory".to_owned(),
+            source: io::Error::other(message),
+        },
     }
 }
 
