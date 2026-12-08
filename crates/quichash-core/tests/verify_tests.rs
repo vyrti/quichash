@@ -92,6 +92,7 @@ fn test_verify_all_matches() {
     let mut db_file = fs::File::create(&db_path).unwrap();
     writeln!(db_file, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  sha256  normal  file1.txt").unwrap();
     writeln!(db_file, "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7  sha256  normal  file2.txt").unwrap();
+    drop(db_file);
 
     // Run verification
     let engine = VerifyEngine::new();
@@ -125,6 +126,7 @@ fn test_verify_with_mismatch() {
     let db_path = format!("{}/database.txt", test_dir);
     let mut db_file = fs::File::create(&db_path).unwrap();
     writeln!(db_file, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  sha256  normal  file1.txt").unwrap();
+    drop(db_file);
 
     // Run verification
     let engine = VerifyEngine::new();
@@ -160,6 +162,7 @@ fn test_verify_with_missing_file() {
     let db_path = format!("{}/database.txt", test_dir);
     let mut db_file = fs::File::create(&db_path).unwrap();
     writeln!(db_file, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  sha256  normal  missing_file.txt").unwrap();
+    drop(db_file);
 
     // Run verification
     let engine = VerifyEngine::new();
@@ -193,6 +196,7 @@ fn test_verify_with_new_file() {
     let db_path = format!("{}/database.txt", test_dir);
     let mut db_file = fs::File::create(&db_path).unwrap();
     writeln!(db_file, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  sha256  normal  dummy.txt").unwrap();
+    drop(db_file);
 
     // Run verification
     let engine = VerifyEngine::new();
@@ -234,6 +238,7 @@ fn test_verify_mixed_results() {
     // missing.txt - file doesn't exist
     writeln!(db_file, "1111111111111111111111111111111111111111111111111111111111111111  sha256  normal  missing.txt").unwrap();
     // new.txt is not in database
+    drop(db_file);
 
     // Run verification
     let engine = VerifyEngine::new();
