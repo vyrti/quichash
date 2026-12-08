@@ -20,11 +20,13 @@ enum Outcome {
     Failed(VerifyFailure),
 }
 
-/// Check one database entry. A file found by the walk but removed before it
-/// could be opened is reported as missing.
+/// Check one database entry. Only files that the walk of `root` found are
+/// read; a file found by the walk but removed before it could be opened is
+/// reported as missing.
 fn check_entry(
     computer: &HashComputer,
     buffer: &mut [u8],
+    root: &Path,
     current_files: &HashSet<PathBuf>,
     db_path: &Path,
     entry: &DatabaseEntry,
@@ -32,7 +34,8 @@ fn check_entry(
     if !current_files.contains(db_path) {
         return Outcome::Missing(db_path.to_owned());
     }
-    match computer.compute_hash_for_worker(db_path, &entry.algorithm, entry.fast_mode, buffer) {
+    match computer.compute_hash_for_worker(root, db_path, &entry.algorithm, entry.fast_mode, buffer)
+    {
         Ok((result, _)) if result.hash.eq_ignore_ascii_case(&entry.hash) => Outcome::Match,
         Ok((result, _)) => Outcome::Mismatch(Mismatch {
             path: db_path.to_owned(),
@@ -83,10 +86,12 @@ fn build_report(
     }
 }
 
-/// Sequential verification implementation
+/// Sequential verification implementation. `current_files` are the files
+/// found by walking the canonical directory `root`.
 pub(crate) fn verify_sequential(
     computer: &HashComputer,
     database_canonical: HashMap<PathBuf, DatabaseEntry>,
+    root: &Path,
     current_files: HashSet<PathBuf>,
     failures: Vec<VerifyFailure>,
 ) -> Result<VerifyReport, VerifyError> {
@@ -95,7 +100,9 @@ pub(crate) fn verify_sequential(
     entries.sort_by(|left, right| left.0.cmp(right.0));
     let outcomes = entries
         .into_iter()
-        .map(|(db_path, entry)| check_entry(computer, &mut buffer, &current_files, db_path, entry))
+        .map(|(db_path, entry)| {
+            check_entry(computer, &mut buffer, root, &current_files, db_path, entry)
+        })
         .collect();
     Ok(build_report(
         outcomes,
@@ -105,9 +112,11 @@ pub(crate) fn verify_sequential(
     ))
 }
 
-/// Parallel verification implementation using rayon
+/// Parallel verification implementation using rayon. `current_files` are
+/// the files found by walking the canonical directory `root`.
 pub(crate) fn verify_parallel(
     database_canonical: HashMap<PathBuf, DatabaseEntry>,
+    root: &Path,
     current_files: HashSet<PathBuf>,
     failures: Vec<VerifyFailure>,
 ) -> Result<VerifyReport, VerifyError> {
@@ -121,7 +130,7 @@ pub(crate) fn verify_parallel(
                 )
             },
             |(computer, buffer), (db_path, entry)| {
-                check_entry(computer, buffer, &current_files, db_path, entry)
+                check_entry(computer, buffer, root, &current_files, db_path, entry)
             },
         )
         .collect();
@@ -133,12 +142,20 @@ pub(crate) fn verify_parallel(
     ))
 }
 
+/// Files found below a canonical directory.
+pub(crate) struct CollectedFiles {
+    /// The canonical directory that was walked.
+    pub(crate) root: PathBuf,
+    /// Regular files found below `root`.
+    pub(crate) files: HashSet<PathBuf>,
+    /// Entries that could not be listed.
+    pub(crate) failures: Vec<VerifyFailure>,
+}
+
 /// Collect the regular files below `directory` without following symbolic
 /// links. Entries that cannot be listed are returned as failures, because a
 /// subtree that was not listed can hide both missing and new files.
-pub(crate) fn collect_files_optimized(
-    directory: &Path,
-) -> Result<(HashSet<PathBuf>, Vec<VerifyFailure>), VerifyError> {
+pub(crate) fn collect_files_optimized(directory: &Path) -> Result<CollectedFiles, VerifyError> {
     use jwalk::WalkDir;
 
     let mut files = HashSet::new();
@@ -170,7 +187,11 @@ pub(crate) fn collect_files_optimized(
         }
     }
 
-    Ok((files, failures))
+    Ok(CollectedFiles {
+        root,
+        files,
+        failures,
+    })
 }
 
 /// Optimized path resolution with caching to reduce canonicalization overhead

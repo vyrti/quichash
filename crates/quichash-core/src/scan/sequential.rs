@@ -22,7 +22,13 @@ pub(crate) fn scan_sequential(
         collect_files(root, excluded, &mut files, &mut results.failures);
         files.sort();
         for path in files {
-            match computer.compute_hash_for_worker(&path, algorithm, fast_mode, &mut buffer) {
+            match computer.compute_hash_for_worker(
+                &root.path,
+                &path,
+                algorithm,
+                fast_mode,
+                &mut buffer,
+            ) {
                 Ok((result, size)) => results.files.push(ScannedFile {
                     path,
                     hash: result.hash,

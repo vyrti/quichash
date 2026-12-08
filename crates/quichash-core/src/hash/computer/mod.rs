@@ -108,14 +108,16 @@ impl HashComputer {
 
     /// Compute multiple hashes for a single file in a single pass
     ///
-    /// Uses buffered I/O for small files and memory mapping for larger files on
-    /// 64-bit targets. 32-bit targets cap mappings at 2 GiB.
+    /// Files are read with buffered I/O, except that a large file is memory
+    /// mapped when one of the algorithms is BLAKE3; see
+    /// [`Self::compute_hash`].
     ///
     /// # Concurrent modification
     ///
-    /// A file whose size or modification time changes while it is read fails
-    /// with [`HashUtilityError::FileChanged`]. Truncating a memory-mapped file
-    /// can still terminate the process on some platforms.
+    /// A file whose size, modification time, or status-change time changes
+    /// while it is read fails with [`HashUtilityError::FileChanged`].
+    /// Truncating a file while it is mapped for BLAKE3 can still terminate the
+    /// process with `SIGBUS` on Unix.
     pub fn compute_multiple_hashes(
         &self,
         path: &Path,

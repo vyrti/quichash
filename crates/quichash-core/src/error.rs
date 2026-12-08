@@ -68,7 +68,8 @@ pub enum HashUtilityError {
 
     /// A file changed while it was being read, so no consistent digest exists.
     FileChanged {
-        /// File whose size or modification time changed during hashing.
+        /// File whose size, modification time, or status-change time changed
+        /// during hashing.
         path: PathBuf,
     },
 

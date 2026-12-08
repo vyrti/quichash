@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use crossbeam_channel::{Sender, bounded};
@@ -40,9 +40,9 @@ pub(crate) fn scan_parallel(
                         vec![0_u8; crate::hash::file::DEFAULT_BUFFER_SIZE],
                     )
                 },
-                |(computer, buffer), path| match computer
-                    .compute_hash_for_worker(&path, algorithm, fast_mode, buffer)
-                {
+                |(computer, buffer), path| match root_of(roots, &path).and_then(|root| {
+                    computer.compute_hash_for_worker(root, &path, algorithm, fast_mode, buffer)
+                }) {
                     Ok((result, size)) => Ok(ScannedFile {
                         path,
                         hash: result.hash,
@@ -70,6 +70,21 @@ pub(crate) fn scan_parallel(
         }
     }
     Ok(results)
+}
+
+/// The scan root that `path` was found under. Roots never nest, so at most
+/// one contains it.
+fn root_of<'a>(roots: &'a [ScanRoot], path: &Path) -> Result<&'a Path, HashUtilityError> {
+    roots
+        .iter()
+        .map(|root| root.path.as_path())
+        .find(|root| path.starts_with(root))
+        .ok_or_else(|| HashUtilityError::InvalidArguments {
+            message: format!(
+                "'{}' is not inside a scanned directory",
+                crate::path_utils::display_path(path)
+            ),
+        })
 }
 
 /// Send every regular file below `root` to `sender`, pruning ignored

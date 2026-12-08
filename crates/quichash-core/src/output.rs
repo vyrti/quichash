@@ -3,7 +3,8 @@
 //! [`AtomicFile`] writes to a temporary file in the destination's directory
 //! and renames it over the destination only after everything was written and
 //! synced. A failed or interrupted write therefore never truncates or removes
-//! an existing file at the destination.
+//! an existing file at the destination. On Unix the directory is synced after
+//! the rename as well, so a completed commit survives a crash or power loss.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -18,6 +19,7 @@ use crate::error::HashUtilityError;
 /// the temporary file and leaves the destination untouched.
 pub struct AtomicFile {
     destination: PathBuf,
+    directory: PathBuf,
     temporary: PathBuf,
     writer: Option<BufWriter<File>>,
     committed: bool,
@@ -27,7 +29,10 @@ impl AtomicFile {
     /// Create a temporary file next to `destination`.
     ///
     /// When `destination` is a symbolic link, the file it points to is the one
-    /// replaced on commit. Its permissions are carried over to the new file.
+    /// replaced on commit. On Unix the permission bits of an existing
+    /// destination are carried over to the new file; its owner, group,
+    /// extended attributes, and ACLs are not, as with any write-and-rename
+    /// replacement. A new destination gets the usual mode for new files.
     pub fn create(destination: &Path) -> Result<Self, HashUtilityError> {
         let destination = match fs::canonicalize(destination) {
             Ok(existing) => {
@@ -82,15 +87,28 @@ impl AtomicFile {
                 }
             }
         };
-        if let Ok(metadata) = fs::metadata(&destination) {
-            let _ = fs::set_permissions(&temporary, metadata.permissions());
-        }
-        Ok(Self {
+        // Constructed first so that an error below removes the temporary file.
+        let mut output = Self {
             destination,
+            directory,
             temporary,
-            writer: Some(BufWriter::new(file)),
+            writer: None,
             committed: false,
-        })
+        };
+        // Windows has only a read-only attribute, and a read-only destination
+        // could not be replaced anyway, so nothing is copied there.
+        #[cfg(unix)]
+        if let Ok(metadata) = fs::metadata(&output.destination) {
+            copy_permissions(&file, &metadata.permissions()).map_err(|error| {
+                HashUtilityError::from_io_error(
+                    error,
+                    "copying output file permissions",
+                    Some(output.destination.clone()),
+                )
+            })?;
+        }
+        output.writer = Some(BufWriter::new(file));
+        Ok(output)
     }
 
     /// Path that the file will have once committed.
@@ -103,9 +121,11 @@ impl AtomicFile {
         &self.temporary
     }
 
-    /// Flush and sync the data, then rename it over the destination.
+    /// Flush and sync the data, rename it over the destination, and on Unix
+    /// sync the directory so that the rename is durable too.
     ///
-    /// Returns the destination path.
+    /// Returns the destination path. An error from the final directory sync
+    /// is returned even though the destination has already been replaced.
     pub fn commit(mut self) -> Result<PathBuf, HashUtilityError> {
         let writer = self
             .writer
@@ -134,8 +154,65 @@ impl AtomicFile {
             )
         })?;
         self.committed = true;
+        sync_directory(&self.directory).map_err(|error| {
+            HashUtilityError::from_io_error(
+                error,
+                "syncing output directory",
+                Some(self.destination.clone()),
+            )
+        })?;
         Ok(self.destination.clone())
     }
+}
+
+/// Give the replacement file the permission bits of the file it replaces.
+///
+/// Filesystems without Unix permissions, such as FAT or some network shares,
+/// refuse the change; that is accepted as long as the new file grants no
+/// access that the old one did not, so a replaced database never becomes
+/// readable by more users than before.
+#[cfg(unix)]
+fn copy_permissions(file: &File, wanted: &fs::Permissions) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    const BITS: u32 = 0o7777;
+    let Err(error) = file.set_permissions(wanted.clone()) else {
+        return Ok(());
+    };
+    let actual = file.metadata()?.permissions().mode() & BITS;
+    if actual & !(wanted.mode() & BITS) == 0 {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Make a rename in `directory` durable.
+///
+/// Filesystems that cannot sync a directory report that as unsupported or
+/// invalid; their renames are as durable as they can be made, so that is
+/// not an error.
+#[cfg(unix)]
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    // ENOTSUP and EOPNOTSUPP are the same value on some systems, so they are
+    // compared rather than matched.
+    let unsupported = |code: i32| {
+        code == libc::EINVAL
+            || code == libc::ENOTSUP
+            || code == libc::EOPNOTSUPP
+            || code == libc::ENOTTY
+    };
+    match File::open(directory)?.sync_all() {
+        Err(error) if error.raw_os_error().is_some_and(unsupported) => Ok(()),
+        result => result,
+    }
+}
+
+/// Windows cannot sync a directory through a file handle, so a rename there
+/// is as durable as the filesystem's own metadata journal makes it.
+#[cfg(not(unix))]
+fn sync_directory(_directory: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 impl Write for AtomicFile {
@@ -241,6 +318,20 @@ mod tests {
         write_atomic(&destination, b"new contents").unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"new contents");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("db.qh");
+        fs::write(&destination, b"previous").unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&destination, b"new contents").unwrap();
+        let mode = fs::metadata(&destination).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
     }
 
     #[test]

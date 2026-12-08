@@ -1,6 +1,6 @@
 [package]
 name = "quichash-core"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.97"
 description = "Reusable hashing, manifest, and verification engine for QuicHash"
@@ -51,7 +51,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 # AArch64 guarantees NEON, but BLAKE3 requires callers to enable its backend.

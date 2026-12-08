@@ -11,9 +11,13 @@ impl HashComputer {
     ///
     /// Returns the digest together with the length of the hashed file, which
     /// is read from the opened file rather than from earlier metadata.
+    ///
+    /// `path` must have been found by walking the canonical directory `root`;
+    /// see [`super::super::io_strategy::open_regular`].
     #[cfg(feature = "filesystem")]
     pub(crate) fn compute_hash_for_worker(
         &self,
+        root: &Path,
         path: &Path,
         algorithm: &str,
         fast_mode: bool,
@@ -25,7 +29,8 @@ impl HashComputer {
         } else {
             HashMode::Full
         };
-        let hashed = super::super::file::hash_file_mode_worker(path, &[parsed], mode, buffer)?;
+        let hashed =
+            super::super::file::hash_file_mode_worker(root, path, &[parsed], mode, buffer)?;
         let digest = &hashed.digests[0];
         Ok((
             HashResult {
@@ -37,16 +42,19 @@ impl HashComputer {
         ))
     }
 
-    /// Compute hash for a single file using streaming I/O or memory mapping
+    /// Compute hash for a single file.
     ///
-    /// Uses buffered I/O for small files and memory mapping for larger files on
-    /// 64-bit targets. 32-bit targets cap mappings at 2 GiB.
+    /// Files are read with buffered I/O, except that BLAKE3 hashes a file of
+    /// 16 MiB or more on Rayon's pool from a memory map when the `blake3`,
+    /// `parallel`, and `mmap` features are enabled. 32-bit targets cap
+    /// mappings at 2 GiB.
     ///
     /// # Concurrent modification
     ///
-    /// A file whose size or modification time changes while it is read fails
-    /// with [`HashUtilityError::FileChanged`]. Truncating a memory-mapped file
-    /// can still terminate the process on some platforms.
+    /// A file whose size, modification time, or status-change time changes
+    /// while it is read fails with [`HashUtilityError::FileChanged`].
+    /// Truncating a file while it is mapped for BLAKE3 can still terminate the
+    /// process with `SIGBUS` on Unix.
     pub fn compute_hash(
         &self,
         path: &Path,

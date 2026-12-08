@@ -42,7 +42,14 @@ pub(crate) fn scan_sequential(
     _start_time: Instant,
 ) -> DedupScanResult {
     let (files, walk_failures) = collect_files(canonical_root)?;
-    hash_duplicate_candidates(computer, fast_mode, files, walk_failures, false)
+    hash_duplicate_candidates(
+        computer,
+        fast_mode,
+        canonical_root,
+        files,
+        walk_failures,
+        false,
+    )
 }
 
 /// Parallel scan implementation using producer-consumer pattern
@@ -52,12 +59,22 @@ pub(crate) fn scan_parallel(
     _start_time: Instant,
 ) -> DedupScanResult {
     let (files, walk_failures) = collect_files_jwalk(canonical_root)?;
-    hash_duplicate_candidates(&HashComputer::new(), fast_mode, files, walk_failures, true)
+    hash_duplicate_candidates(
+        &HashComputer::new(),
+        fast_mode,
+        canonical_root,
+        files,
+        walk_failures,
+        true,
+    )
 }
 
+/// Group `files`, found by walking the canonical directory `root`, by
+/// content.
 fn hash_duplicate_candidates(
     computer: &HashComputer,
     fast_mode: bool,
+    root: &Path,
     files: Vec<PathBuf>,
     walk_failures: usize,
     parallel: bool,
@@ -92,7 +109,7 @@ fn hash_duplicate_candidates(
             .map_init(
                 || vec![0_u8; 64 * 1024],
                 |buffer, (path, size, id)| {
-                    prefix_signature(path, buffer)
+                    prefix_signature(root, path, buffer)
                         .map(|signature| (path.clone(), *size, *id, signature))
                 },
             )
@@ -102,7 +119,7 @@ fn hash_duplicate_candidates(
         same_size
             .iter()
             .map(|(path, size, id)| {
-                prefix_signature(path, &mut buffer)
+                prefix_signature(root, path, &mut buffer)
                     .map(|signature| (path.clone(), *size, *id, signature))
             })
             .collect()
@@ -129,7 +146,7 @@ fn hash_duplicate_candidates(
     let hash =
         |computer: &HashComputer, buffer: &mut [u8], (path, _, id): &(PathBuf, u64, FileId)| {
             computer
-                .compute_hash_for_worker(path, "blake3", fast_mode, buffer)
+                .compute_hash_for_worker(root, path, "blake3", fast_mode, buffer)
                 .map(|(result, size)| (result.hash, path.clone(), size, *id))
         };
     let hashes: Vec<_> = if parallel {
@@ -180,8 +197,9 @@ pub(crate) fn distinct_copies(ids: impl Iterator<Item = FileId>) -> usize {
 
 /// Hash the first block of a file. The block is read completely, so equal
 /// files always produce equal signatures even if a read returns early.
-fn prefix_signature(path: &Path, buffer: &mut [u8]) -> std::io::Result<u64> {
-    let mut file = crate::hash::io_strategy::open_regular(path, crate::hash::HashMode::Sampled)?;
+fn prefix_signature(root: &Path, path: &Path, buffer: &mut [u8]) -> std::io::Result<u64> {
+    let mut file =
+        crate::hash::io_strategy::open_regular(root, path, crate::hash::HashMode::Sampled)?;
     let amount = read_full(&mut file, buffer)?;
     let mut hasher = DefaultHasher::new();
     hasher.write(&buffer[..amount]);

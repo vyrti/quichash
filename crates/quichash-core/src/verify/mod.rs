@@ -158,16 +158,23 @@ impl VerifyEngine {
         mut failures: Vec<VerifyFailure>,
     ) -> Result<VerifyReport, VerifyError> {
         let database_canonical_path = database_path.canonicalize().ok();
-        let (mut current_files, discovery_failures) = engine::collect_files_optimized(directory)?;
-        failures.extend(discovery_failures);
+        let collected = engine::collect_files_optimized(directory)?;
+        let mut current_files = collected.files;
+        failures.extend(collected.failures);
         if let Some(path) = &database_canonical_path {
             current_files.remove(path);
         }
-        let database = engine::resolve_database_paths_optimized(&database, directory)?;
+        let database = engine::resolve_database_paths_optimized(&database, &collected.root)?;
         if self.parallel {
-            engine::verify_parallel(database, current_files, failures)
+            engine::verify_parallel(database, &collected.root, current_files, failures)
         } else {
-            engine::verify_sequential(&self.computer, database, current_files, failures)
+            engine::verify_sequential(
+                &self.computer,
+                database,
+                &collected.root,
+                current_files,
+                failures,
+            )
         }
     }
 
@@ -176,12 +183,12 @@ impl VerifyEngine {
     /// Fails if any part of the tree could not be listed, because the
     /// returned set would then be incomplete.
     pub fn collect_files(&self, directory: &Path) -> Result<HashSet<PathBuf>, VerifyError> {
-        let (files, failures) = engine::collect_files_optimized(directory)?;
-        match failures.into_iter().next() {
+        let collected = engine::collect_files_optimized(directory)?;
+        match collected.failures.into_iter().next() {
             Some(failure) => Err(HashUtilityError::VerificationFailed {
                 reason: failure.message,
             }),
-            None => Ok(files),
+            None => Ok(collected.files),
         }
     }
 

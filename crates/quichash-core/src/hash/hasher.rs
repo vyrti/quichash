@@ -518,6 +518,14 @@ impl HasherSet {
         }
     }
 
+    /// Whether one of the hashers computes `algorithm`.
+    #[cfg(all(feature = "blake3", feature = "parallel", feature = "mmap"))]
+    pub(crate) fn contains(&self, algorithm: Algorithm) -> bool {
+        self.hashers
+            .iter()
+            .any(|(candidate, _)| *candidate == algorithm)
+    }
+
     /// Like [`Self::update`], but BLAKE3 hashes a large chunk on Rayon's pool.
     #[cfg(all(feature = "blake3", feature = "parallel", feature = "mmap"))]
     pub(crate) fn update_rayon(&mut self, data: &[u8]) {

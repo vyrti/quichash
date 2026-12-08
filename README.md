@@ -205,7 +205,9 @@ stderr, and the database is then incomplete.
 
 Databases and reports are written to a temporary file and moved into place
 when complete, so an interrupted or failed run never truncates an existing
-file. Writing a report over one of its own inputs is refused.
+file. On Unix the directory is synced after the move, so a completed database
+also survives a power loss. Writing a report over one of its own inputs is
+refused.
 
 Verification accepts strict two-column checksum files in GNU text
 (`hash  path`), GNU binary (`hash *path`), or generic whitespace-separated

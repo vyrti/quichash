@@ -13,17 +13,18 @@ pub(crate) const FAST_MODE_THRESHOLD: u64 = 3 * FAST_MODE_SAMPLE_SIZE; // 300MB
 /// Read buffer used when the caller does not supply one.
 pub(crate) const DEFAULT_BUFFER_SIZE: usize = 1024 * 1024;
 
-// Constants for memory mapping
-#[cfg(feature = "mmap")]
+// Constants for memory mapping. Only BLAKE3 hashed on Rayon's pool maps
+// files; every other path reads them, which is as fast without the mapping.
+#[cfg(all(feature = "mmap", feature = "blake3", feature = "parallel"))]
 #[cfg(target_pointer_width = "32")]
 pub(crate) const MMAP_THRESHOLD: u64 = 2 * 1024 * 1024 * 1024;
-#[cfg(feature = "mmap")]
+#[cfg(all(feature = "mmap", feature = "blake3", feature = "parallel"))]
 #[cfg(target_pointer_width = "64")]
 pub(crate) const MMAP_THRESHOLD: u64 = u64::MAX;
 
 /// Mapping tiny files costs more than buffered I/O, particularly in trees
 /// containing hundreds of thousands of files.
-#[cfg(feature = "mmap")]
+#[cfg(all(feature = "mmap", feature = "blake3", feature = "parallel"))]
 pub(crate) const MMAP_MIN_SIZE: u64 = 16 * 1024 * 1024;
 
 /// Digests of one file and the number of bytes they cover.
@@ -136,13 +137,18 @@ pub fn hash_reader_observed(
 
 /// Hash the complete contents of a file with one or more algorithms.
 ///
-/// A single BLAKE3 digest of a large file is computed on Rayon's pool when
-/// the `blake3`, `parallel`, and `mmap` features are enabled.
+/// A BLAKE3 digest of a file of 16 MiB or more is computed on Rayon's pool
+/// from a read-only memory map when the `blake3`, `parallel`, and `mmap`
+/// features are enabled. Truncating a mapped file while it is hashed can
+/// terminate the process with `SIGBUS` on Unix, the trade-off `b3sum` also
+/// makes; other algorithms, and every directory operation, read the file
+/// instead.
 ///
 /// Symbolic links are followed and any readable path is accepted, including
 /// pipes and devices, which are read until end of input. A regular file
-/// whose size or modification time changes while it is read produces
-/// [`HashUtilityError::FileChanged`] rather than a digest of mixed content.
+/// whose size, modification time, or status-change time changes while it
+/// is read produces [`HashUtilityError::FileChanged`] rather than a digest
+/// of mixed content.
 pub fn hash_file(
     path: &Path,
     algorithms: &[Algorithm],
@@ -183,12 +189,17 @@ pub(crate) fn hash_path(
 }
 
 /// Hash a file from an outer parallel file pipeline. Unlike `hash_file`, this
-/// never starts a nested Rayon job and it reuses the caller's read buffer.
+/// never starts a nested Rayon job or maps the file, and it reuses the
+/// caller's read buffer.
 ///
-/// The path must name a regular file: a symbolic link or special file found
-/// in its place (for example after a concurrent rename) is rejected.
+/// `path` must be a regular file found by walking the canonical directory
+/// `root`: a symbolic link or special file found in its place, or a symbolic
+/// link in place of a directory between `root` and the file (for example
+/// after a concurrent rename), is rejected. See
+/// [`super::io_strategy::open_regular`].
 #[cfg(feature = "filesystem")]
 pub(crate) fn hash_file_mode_worker(
+    root: &Path,
     path: &Path,
     algorithms: &[Algorithm],
     mode: HashMode,
@@ -196,7 +207,7 @@ pub(crate) fn hash_file_mode_worker(
 ) -> Result<HashedFile, HashUtilityError> {
     require_algorithms(algorithms)?;
     let hashers = HasherSet::new(algorithms)?;
-    let mut file = super::io_strategy::open_regular(path, mode).map_err(|error| {
+    let mut file = super::io_strategy::open_regular(root, path, mode).map_err(|error| {
         HashUtilityError::from_io_error(error, "reading", Some(path.to_owned()))
     })?;
     hash_open_file(&mut file, path, hashers, mode, buffer, false)
@@ -204,10 +215,10 @@ pub(crate) fn hash_file_mode_worker(
 
 /// Hash an open file and return its digests and hashed length.
 ///
-/// Regular files are checked for concurrent modification: the size and
-/// modification time recorded before reading must still hold afterwards,
-/// and every sampled region must be read completely. Pipes, devices, and
-/// other special files have no stable length and are read to end of input.
+/// Regular files are checked for concurrent modification: the
+/// [`Fingerprint`] recorded before reading must still hold afterwards, and
+/// every sampled region must be read completely. Pipes, devices, and other
+/// special files have no stable length and are read to end of input.
 fn hash_open_file(
     file: &mut File,
     path: &Path,
@@ -232,6 +243,7 @@ fn hash_open_file(
         });
     }
 
+    let fingerprint = Fingerprint::of(file, &before);
     let length = before.len();
     let size = if mode == HashMode::Sampled && length >= FAST_MODE_THRESHOLD {
         for start in [
@@ -253,7 +265,7 @@ fn hash_open_file(
         // here and modification is detected from the metadata instead.
         stream(file, &mut hashers, buffer, path)?
     };
-    ensure_unchanged(file, &before, path)?;
+    ensure_unchanged(file, &fingerprint, path)?;
     Ok(HashedFile {
         digests: hashers.finalize(),
         size,
@@ -305,16 +317,20 @@ fn hash_exact(
     Ok(())
 }
 
-/// Hash a large regular file through a read-only memory map.
+/// Hash a large regular file with BLAKE3 on Rayon's pool through a
+/// read-only memory map.
 ///
-/// Returns `None` when the file is outside the mapping range or cannot be
-/// mapped, in which case the caller reads it instead.
+/// Returns `None`, and the caller reads the file instead, unless the caller
+/// allows parallel BLAKE3 and `hashers` includes BLAKE3: mapping makes no
+/// measurable difference for other algorithms or for one thread. Also
+/// returns `None` when the file is outside the mapping range or cannot be
+/// mapped.
 ///
 /// Mapping assumes that the file is not modified while it is hashed. The
-/// metadata check that follows reports most modifications as
+/// fingerprint check that follows reports modifications as
 /// [`HashUtilityError::FileChanged`], but truncating a mapped file can still
-/// terminate the process with `SIGBUS` on some platforms.
-#[cfg(feature = "mmap")]
+/// terminate the process with `SIGBUS` on Unix.
+#[cfg(all(feature = "mmap", feature = "blake3", feature = "parallel"))]
 #[allow(unsafe_code)]
 fn hash_mapped(
     file: &File,
@@ -323,12 +339,15 @@ fn hash_mapped(
     parallel_blake3: bool,
     path: &Path,
 ) -> Result<Option<u64>, HashUtilityError> {
-    if !(MMAP_MIN_SIZE..MMAP_THRESHOLD).contains(&length) {
+    if !parallel_blake3
+        || !hashers.contains(Algorithm::Blake3)
+        || !(MMAP_MIN_SIZE..MMAP_THRESHOLD).contains(&length)
+    {
         return Ok(None);
     }
     // SAFETY: the mapping is read-only and cannot outlive `file`. Concurrent
-    // modification is detected by the caller's metadata comparison; see the
-    // function documentation for the remaining truncation hazard.
+    // modification is detected by the caller's fingerprint comparison; see
+    // the function documentation for the remaining truncation hazard.
     let Ok(mapping) = (unsafe { memmap2::Mmap::map(file) }) else {
         return Ok(None);
     };
@@ -337,17 +356,11 @@ fn hash_mapped(
             path: path.to_owned(),
         });
     }
-    #[cfg(all(feature = "blake3", feature = "parallel"))]
-    if parallel_blake3 {
-        hashers.update_rayon(&mapping);
-        return Ok(Some(length));
-    }
-    let _ = parallel_blake3;
-    hashers.update(&mapping);
+    hashers.update_rayon(&mapping);
     Ok(Some(length))
 }
 
-#[cfg(not(feature = "mmap"))]
+#[cfg(not(all(feature = "mmap", feature = "blake3", feature = "parallel")))]
 fn hash_mapped(
     _file: &File,
     _hashers: &mut HasherSet,
@@ -358,12 +371,85 @@ fn hash_mapped(
     Ok(None)
 }
 
-/// Fail if the file's size or modification time changed since `before`.
-fn ensure_unchanged(file: &File, before: &Metadata, path: &Path) -> Result<(), HashUtilityError> {
+/// The metadata of a regular file that must not change while it is hashed.
+///
+/// Besides the length and modification time this includes the status-change
+/// time (`st_ctime` on Unix, `ChangeTime` on Windows). Any write or
+/// timestamp update sets it to the current time, and on Unix only a
+/// privileged process can set it back, so an edit that keeps the length and
+/// restores the modification time is still detected. Metadata-only changes
+/// such as `chmod` or a rename update it too, so they are also reported as a
+/// change when they happen during hashing; that errs on the safe side.
+///
+/// The fingerprint cannot see a write whose timestamps the filesystem does
+/// not update before the final check: for example a store through another
+/// process's shared mapping into an already dirty page, a change within the
+/// timestamp granularity of a coarse filesystem, or a write on another NFS
+/// client hidden by attribute caching. Only a content snapshot could rule
+/// those out.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Fingerprint {
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+    changed: Option<i128>,
+}
+
+impl Fingerprint {
+    pub(crate) fn of(file: &File, metadata: &Metadata) -> Self {
+        Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+            changed: change_time(file, metadata),
+        }
+    }
+}
+
+/// Status-change time in nanoseconds since the epoch.
+#[cfg(unix)]
+fn change_time(_file: &File, metadata: &Metadata) -> Option<i128> {
+    use std::os::unix::fs::MetadataExt;
+    Some(i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()))
+}
+
+/// `ChangeTime` in 100-nanosecond intervals since 1601.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn change_time(file: &File, _metadata: &Metadata) -> Option<i128> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    // SAFETY: `file` owns a live handle and `info` is a writable buffer of
+    // exactly the size passed for the FileBasicInfo class.
+    let succeeded = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    // SAFETY: the call succeeded, so it initialized `info`.
+    (succeeded != 0).then(|| i128::from(unsafe { info.assume_init() }.ChangeTime))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn change_time(_file: &File, _metadata: &Metadata) -> Option<i128> {
+    None
+}
+
+/// Fail if the file's fingerprint changed since `before`.
+fn ensure_unchanged(
+    file: &File,
+    before: &Fingerprint,
+    path: &Path,
+) -> Result<(), HashUtilityError> {
     let after = file.metadata().map_err(|error| {
         HashUtilityError::from_io_error(error, "reading metadata", Some(path.to_owned()))
     })?;
-    if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
+    if Fingerprint::of(file, &after) != *before {
         return Err(HashUtilityError::FileChanged {
             path: path.to_owned(),
         });
@@ -451,6 +537,68 @@ mod tests {
             hash_file(Path::new("/nonexistent/input"), &[]),
             Err(HashUtilityError::InvalidArguments { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restoring_the_modification_time_does_not_hide_an_edit() {
+        use std::io::Write;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data.bin");
+        std::fs::write(&path, b"original").unwrap();
+        let reader = File::open(&path).unwrap();
+        let before = Fingerprint::of(&reader, &reader.metadata().unwrap());
+
+        // Coarse filesystem clocks can give two quick updates the same time.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        writer.write_all(b"modified").unwrap();
+        writer
+            .set_modified(
+                before
+                    .modified
+                    .expect("the platform records modification times"),
+            )
+            .unwrap();
+        drop(writer);
+
+        let after = Fingerprint::of(&reader, &reader.metadata().unwrap());
+        assert_eq!(after.length, before.length);
+        assert_eq!(after.modified, before.modified);
+        assert_ne!(after, before, "the status-change time must reveal the edit");
+        assert!(matches!(
+            ensure_unchanged(&reader, &before, &path),
+            Err(HashUtilityError::FileChanged { .. })
+        ));
+    }
+
+    #[cfg(all(
+        feature = "mmap",
+        feature = "blake3",
+        feature = "parallel",
+        feature = "sha2"
+    ))]
+    #[test]
+    fn only_parallel_blake3_maps_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large.bin");
+        let file = File::create(&path).unwrap();
+        file.set_len(MMAP_MIN_SIZE).unwrap();
+        let file = File::open(&path).unwrap();
+        let mapped = |algorithms: &[Algorithm], parallel: bool| {
+            let mut hashers = HasherSet::new(algorithms).unwrap();
+            hash_mapped(&file, &mut hashers, MMAP_MIN_SIZE, parallel, &path).unwrap()
+        };
+        // Directory workers and other algorithms read the file, so a
+        // concurrent truncation cannot raise SIGBUS there.
+        assert_eq!(mapped(&[Algorithm::Blake3], false), None);
+        assert_eq!(mapped(&[Algorithm::Sha256], true), None);
+        assert_eq!(
+            mapped(&[Algorithm::Blake3], true),
+            Some(MMAP_MIN_SIZE),
+            "a direct BLAKE3 hash keeps the parallel mapped path"
+        );
     }
 
     #[test]

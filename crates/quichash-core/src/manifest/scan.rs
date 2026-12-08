@@ -134,7 +134,13 @@ pub fn scan_folder(
             if observer.is_cancelled() {
                 return Err(HashUtilityError::Cancelled);
             }
-            let hashed = hash_file_mode_worker(path, &options.algorithms, options.mode, buffer)?;
+            let hashed = hash_file_mode_worker(
+                &canonical_root,
+                path,
+                &options.algorithms,
+                options.mode,
+                buffer,
+            )?;
             let size = hashed.size;
             let completed = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let bytes_processed =

@@ -102,7 +102,8 @@ pub fn verify_folder(
                 .iter()
                 .map(|digest| digest.algorithm)
                 .collect();
-            let hashed = match hash_file_mode_worker(&path, &algorithms, entry.mode, buffer) {
+            let root = &canonical_root;
+            let hashed = match hash_file_mode_worker(root, &path, &algorithms, entry.mode, buffer) {
                 // Removed after discovery.
                 Err(HashUtilityError::FileNotFound { .. }) => return Ok(Outcome::Missing),
                 result => result?,
