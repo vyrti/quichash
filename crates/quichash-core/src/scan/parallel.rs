@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crossbeam_channel::{Sender, bounded};
-use jwalk::WalkDir;
+use dua_core::Order;
 use rayon::prelude::*;
 
 use super::{ScanResults, ScanRoot, ScannedFile, is_excluded, issue};
 use crate::error::HashUtilityError;
 use crate::hash::HashComputer;
 use crate::manifest::OperationIssue;
+use crate::walk::WalkRoot;
 
 /// Parallel scan implementation: a walker thread streams paths through a
 /// bounded channel while Rayon hashes them as they arrive.
@@ -96,42 +97,45 @@ pub(crate) fn walk_root(
     excluded: &[PathBuf],
     failures: &mut Vec<OperationIssue>,
 ) -> usize {
+    let start = WalkRoot::new(&root.path);
     // Prune ignored directories before traversal so directory-only patterns
     // also exclude every descendant in the parallel walker.
-    let mut walker = WalkDir::new(&root.path)
+    let root_path = start.walk_path().to_owned();
+    let handler = root.ignore.clone();
+    let walker = dua_core::walk(
+        start.walk_path(),
         // Discovery overlaps the global Rayon hashing pool. A small dedicated
         // walker pool avoids doubling the runnable thread count.
-        .parallelism(jwalk::Parallelism::RayonNewPool(2))
-        .skip_hidden(false) // Don't skip hidden files
-        .follow_links(false);
-    if let Some(handler) = root.ignore.clone() {
-        let root_path = root.path.clone();
-        walker = walker.process_read_dir(move |_depth, _dir, _state, children| {
-            for child_result in children.iter_mut() {
-                let Ok(child) = child_result else {
-                    continue;
-                };
-                if child.file_type.is_dir()
-                    && child
-                        .path()
-                        .strip_prefix(&root_path)
-                        .is_ok_and(|relative| handler.should_ignore(relative, true))
-                {
-                    child.read_children = None;
-                }
+        2,
+        Order::ParentFirst,
+        dua_core::Options::default().skip_metadata(),
+        move |entry| {
+            if !entry.file_type.is_dir() {
+                return true;
             }
-        });
-    }
+            let Some(handler) = handler.as_ref() else {
+                return true;
+            };
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(&root_path) else {
+                return true;
+            };
+            if relative.as_os_str().is_empty() {
+                return true;
+            }
+            !handler.should_ignore(relative, true)
+        },
+    );
 
     let mut discovered = 0_usize;
     for entry_result in walker {
         match entry_result {
             Ok(entry) => {
                 // Only process regular files
-                if !entry.file_type().is_file() {
+                if !entry.file_type.is_file() {
                     continue;
                 }
-                let path = entry.path();
+                let path = start.report(entry.path());
                 if is_excluded(root, excluded, &path, false) {
                     continue;
                 }
@@ -143,7 +147,7 @@ pub(crate) fn walk_root(
                 discovered += 1;
             }
             Err(error) => {
-                let path = error.path().map(std::path::Path::to_path_buf);
+                let path = error.path().map(|path| start.report(path.to_path_buf()));
                 failures.push(issue(path, &crate::error::walk_error(error)));
             }
         }

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use jwalk::WalkDir;
+use dua_core::Order;
 
 use super::{DigestMismatch, Manifest, ManifestVerifyReport, OperationIssue};
 use crate::error::HashUtilityError;
@@ -39,15 +39,18 @@ pub fn verify_folder(
     // Discover the regular files first: an expected entry is read only if the
     // walk found it, so manifest paths cannot reach outside the tree.
     let mut present = HashSet::new();
-    for result in WalkDir::new(&canonical_root)
-        .parallelism(if cfg!(feature = "parallel") {
-            jwalk::Parallelism::RayonNewPool(0)
-        } else {
-            jwalk::Parallelism::Serial
-        })
-        .skip_hidden(false)
-        .follow_links(false)
-    {
+    let walk_threads = if cfg!(feature = "parallel") {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    } else {
+        1
+    };
+    for result in dua_core::walk(
+        &canonical_root,
+        walk_threads,
+        Order::ParentFirst,
+        dua_core::Options::default().skip_metadata(),
+        |_| true,
+    ) {
         if observer.is_cancelled() {
             return Err(HashUtilityError::Cancelled);
         }
@@ -63,7 +66,7 @@ pub fn verify_folder(
             }
             Err(error) => return Err(crate::error::walk_error(error)),
         };
-        if item.file_type().is_file() {
+        if item.file_type.is_file() {
             let path = item.path();
             if let Ok(relative) = path.strip_prefix(&canonical_root) {
                 present.insert(relative.to_owned());
