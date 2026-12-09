@@ -280,3 +280,47 @@ fn test_walk_directory_streaming_skips_ignored_directory_patterns() {
     assert_eq!(*discovered.lock().unwrap(), 1);
     assert!(files[0].ends_with(Path::new("B").join("file3.txt")));
 }
+
+/// `path` spelled relative to the current directory, through `..` up to `/`.
+#[cfg(unix)]
+fn relative_to_current_dir(path: &Path) -> PathBuf {
+    let current = std::env::current_dir().unwrap();
+    let mut relative: PathBuf = current.components().skip(1).map(|_| "..").collect();
+    relative.push(path.strip_prefix("/").unwrap());
+    relative
+}
+
+#[cfg(unix)]
+#[test]
+fn test_walk_directory_streaming_reports_files_under_root_as_given() {
+    let temporary = tempfile::tempdir().unwrap();
+    let real = temporary.path().join("real");
+    fs::create_dir_all(real.join("sub")).unwrap();
+    fs::write(real.join("a.txt"), b"a").unwrap();
+    fs::write(real.join("sub/b.txt"), b"b").unwrap();
+    std::os::unix::fs::symlink(&real, temporary.path().join("link")).unwrap();
+
+    // A symbolic link to a directory, and a relative root ending in `..`.
+    for root in [
+        temporary.path().join("link"),
+        relative_to_current_dir(&real.join("sub/..")),
+    ] {
+        let (sender, receiver) = bounded::<PathBuf>(16);
+        ScanEngine::walk_directory_streaming(
+            &root,
+            sender,
+            true,
+            None,
+            None,
+            Arc::new(Mutex::new(0)),
+        )
+        .unwrap();
+        let mut files: Vec<_> = receiver.iter().collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [root.join("a.txt"), root.join("sub/b.txt")],
+            "{root:?}"
+        );
+    }
+}

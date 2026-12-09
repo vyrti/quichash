@@ -48,7 +48,7 @@ pub fn verify_folder(
         &canonical_root,
         walk_threads,
         Order::ParentFirst,
-        dua_core::Options::default(),
+        dua_core::Options::default().skip_metadata(),
         |_| true,
     ) {
         if observer.is_cancelled() {

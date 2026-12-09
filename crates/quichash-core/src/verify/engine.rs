@@ -167,7 +167,7 @@ pub(crate) fn collect_files_optimized(directory: &Path) -> Result<CollectedFiles
         &root,
         walk_threads,
         dua_core::Order::ParentFirst,
-        dua_core::Options::default(),
+        dua_core::Options::default().skip_metadata(),
         |_| true,
     ) {
         match entry_result {

@@ -12,6 +12,7 @@ use crate::error::HashUtilityError;
 use crate::hash::HashComputer;
 use crate::hash::file::read_full;
 use crate::ignore_handler::IgnoreHandler;
+use crate::walk::WalkRoot;
 
 /// Identity of the storage behind a path. Hard links share one identity, so
 /// they are one copy of the data rather than duplicates of each other.
@@ -241,14 +242,15 @@ fn walk(
 ) -> Result<(usize, usize), HashUtilityError> {
     let ignore_handler = Arc::new(IgnoreHandler::new(root)?);
 
+    let start = WalkRoot::new(root);
     let handler = Arc::clone(&ignore_handler);
-    let prune_root = root.to_path_buf();
+    let prune_root = start.walk_path().to_owned();
     let walk_threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let walker = dua_core::walk(
-        root,
+        start.walk_path(),
         walk_threads,
         Order::ParentFirst,
-        dua_core::Options::default(),
+        dua_core::Options::default().skip_metadata(),
         move |entry| {
             if !entry.file_type.is_dir() {
                 return true;
@@ -273,7 +275,7 @@ fn walk(
                 if !entry.file_type.is_file() {
                     continue;
                 }
-                let path = entry.path();
+                let path = start.report(entry.path());
                 if path
                     .strip_prefix(root)
                     .is_ok_and(|relative| ignore_handler.should_ignore(relative, false))

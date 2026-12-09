@@ -72,7 +72,7 @@ pub fn scan_folder(
         &canonical_root,
         walk_threads,
         Order::ParentFirst,
-        dua_core::Options::default(),
+        dua_core::Options::default().skip_metadata(),
         move |entry| {
             if !entry.file_type.is_dir() {
                 return true;

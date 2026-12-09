@@ -9,6 +9,7 @@ use super::{ScanResults, ScanRoot, ScannedFile, is_excluded, issue};
 use crate::error::HashUtilityError;
 use crate::hash::HashComputer;
 use crate::manifest::OperationIssue;
+use crate::walk::WalkRoot;
 
 /// Parallel scan implementation: a walker thread streams paths through a
 /// bounded channel while Rayon hashes them as they arrive.
@@ -96,17 +97,18 @@ pub(crate) fn walk_root(
     excluded: &[PathBuf],
     failures: &mut Vec<OperationIssue>,
 ) -> usize {
+    let start = WalkRoot::new(&root.path);
     // Prune ignored directories before traversal so directory-only patterns
     // also exclude every descendant in the parallel walker.
-    let root_path = root.path.clone();
+    let root_path = start.walk_path().to_owned();
     let handler = root.ignore.clone();
     let walker = dua_core::walk(
-        &root.path,
+        start.walk_path(),
         // Discovery overlaps the global Rayon hashing pool. A small dedicated
         // walker pool avoids doubling the runnable thread count.
         2,
         Order::ParentFirst,
-        dua_core::Options::default(),
+        dua_core::Options::default().skip_metadata(),
         move |entry| {
             if !entry.file_type.is_dir() {
                 return true;
@@ -133,7 +135,7 @@ pub(crate) fn walk_root(
                 if !entry.file_type.is_file() {
                     continue;
                 }
-                let path = entry.path();
+                let path = start.report(entry.path());
                 if is_excluded(root, excluded, &path, false) {
                     continue;
                 }
@@ -145,7 +147,7 @@ pub(crate) fn walk_root(
                 discovered += 1;
             }
             Err(error) => {
-                let path = error.path().map(std::path::Path::to_path_buf);
+                let path = error.path().map(|path| start.report(path.to_path_buf()));
                 failures.push(issue(path, &crate::error::walk_error(error)));
             }
         }

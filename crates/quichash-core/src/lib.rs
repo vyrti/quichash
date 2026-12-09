@@ -33,6 +33,8 @@ pub mod scan;
 #[cfg(feature = "filesystem")]
 pub mod verify;
 #[cfg(feature = "filesystem")]
+mod walk;
+#[cfg(feature = "filesystem")]
 pub mod wildcard;
 
 pub use error::HashUtilityError;
