@@ -156,24 +156,24 @@ pub(crate) struct CollectedFiles {
 /// links. Entries that cannot be listed are returned as failures, because a
 /// subtree that was not listed can hide both missing and new files.
 pub(crate) fn collect_files_optimized(directory: &Path) -> Result<CollectedFiles, VerifyError> {
-    use jwalk::WalkDir;
-
     let mut files = HashSet::new();
     let mut failures = Vec::new();
     let root = directory.canonicalize().map_err(|error| {
         HashUtilityError::from_io_error(error, "scanning directory", Some(directory.to_owned()))
     })?;
 
-    for entry_result in WalkDir::new(&root)
-        .parallelism(jwalk::Parallelism::RayonNewPool(0))
-        .skip_hidden(false) // Don't skip hidden files
-        .follow_links(false)
-    // Don't follow symlinks to avoid loops
-    {
+    let walk_threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    for entry_result in dua_core::walk(
+        &root,
+        walk_threads,
+        dua_core::Order::ParentFirst,
+        dua_core::Options::default(),
+        |_| true,
+    ) {
         match entry_result {
             Ok(entry) => {
                 // Only process regular files
-                if entry.file_type().is_file() {
+                if entry.file_type.is_file() {
                     files.insert(entry.path());
                 }
             }

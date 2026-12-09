@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use jwalk::WalkDir;
+use dua_core::Order;
 use rayon::prelude::*;
 
 use crate::error::HashUtilityError;
@@ -58,7 +58,7 @@ pub(crate) fn scan_parallel(
     canonical_root: &Path,
     _start_time: Instant,
 ) -> DedupScanResult {
-    let (files, walk_failures) = collect_files_jwalk(canonical_root)?;
+    let (files, walk_failures) = collect_files_dua(canonical_root)?;
     hash_duplicate_candidates(
         &HashComputer::new(),
         fast_mode,
@@ -206,7 +206,7 @@ fn prefix_signature(root: &Path, path: &Path, buffer: &mut [u8]) -> std::io::Res
     Ok(hasher.finish())
 }
 
-fn collect_files_jwalk(root: &Path) -> Result<(Vec<PathBuf>, usize), HashUtilityError> {
+fn collect_files_dua(root: &Path) -> Result<(Vec<PathBuf>, usize), HashUtilityError> {
     let (sender, receiver) = crossbeam_channel::unbounded();
     let (_, failures) = walk(root, sender)?;
     Ok((receiver.into_iter().collect(), failures))
@@ -243,25 +243,26 @@ fn walk(
 
     let handler = Arc::clone(&ignore_handler);
     let prune_root = root.to_path_buf();
-    let walker = WalkDir::new(root)
-        .parallelism(jwalk::Parallelism::RayonNewPool(0))
-        .skip_hidden(false)
-        .follow_links(false)
-        .process_read_dir(move |_depth, _dir, _state, children| {
-            for child_result in children.iter_mut() {
-                let Ok(child) = child_result else {
-                    continue;
-                };
-                if child.file_type.is_dir()
-                    && child
-                        .path()
-                        .strip_prefix(&prune_root)
-                        .is_ok_and(|relative| handler.should_ignore(relative, true))
-                {
-                    child.read_children = None;
-                }
+    let walk_threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let walker = dua_core::walk(
+        root,
+        walk_threads,
+        Order::ParentFirst,
+        dua_core::Options::default(),
+        move |entry| {
+            if !entry.file_type.is_dir() {
+                return true;
             }
-        });
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(&prune_root) else {
+                return true;
+            };
+            if relative.as_os_str().is_empty() {
+                return true;
+            }
+            !handler.should_ignore(relative, true)
+        },
+    );
 
     let mut failures = 0;
     let mut sent = 0;
@@ -269,7 +270,7 @@ fn walk(
         match entry_result {
             Ok(entry) => {
                 // Only process regular files
-                if !entry.file_type().is_file() {
+                if !entry.file_type.is_file() {
                     continue;
                 }
                 let path = entry.path();

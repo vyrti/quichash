@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jwalk::WalkDir;
+use dua_core::Order;
 
 use super::{Manifest, ManifestEntry, OperationIssue, ScanOptions, ScanReport};
 use crate::error::HashUtilityError;
@@ -61,33 +61,35 @@ pub fn scan_folder(
         None
     };
     let mut paths = Vec::new();
-    let parallelism = if options.parallel && cfg!(feature = "parallel") {
-        jwalk::Parallelism::RayonNewPool(0)
+    let walk_threads = if options.parallel && cfg!(feature = "parallel") {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
     } else {
-        jwalk::Parallelism::Serial
+        1
     };
-    let mut walker = WalkDir::new(&canonical_root)
-        .parallelism(parallelism)
-        .skip_hidden(false)
-        .follow_links(false);
-    if let Some(handler) = ignore.clone() {
-        let root = canonical_root.clone();
-        walker = walker.process_read_dir(move |_depth, _dir, _state, children| {
-            for child_result in children.iter_mut() {
-                let Ok(child) = child_result else {
-                    continue;
-                };
-                if child.file_type.is_dir()
-                    && child
-                        .path()
-                        .strip_prefix(&root)
-                        .is_ok_and(|relative| handler.should_ignore(relative, true))
-                {
-                    child.read_children = None;
-                }
+    let prune_root = canonical_root.clone();
+    let dir_ignore = ignore.clone();
+    let walker = dua_core::walk(
+        &canonical_root,
+        walk_threads,
+        Order::ParentFirst,
+        dua_core::Options::default(),
+        move |entry| {
+            if !entry.file_type.is_dir() {
+                return true;
             }
-        });
-    }
+            let Some(handler) = dir_ignore.as_ref() else {
+                return true;
+            };
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(&prune_root) else {
+                return true;
+            };
+            if relative.as_os_str().is_empty() {
+                return true;
+            }
+            !handler.should_ignore(relative, true)
+        },
+    );
     for result in walker {
         if observer.is_cancelled() {
             return Err(HashUtilityError::Cancelled);
@@ -103,7 +105,7 @@ pub fn scan_folder(
             }
             Err(error) => return Err(crate::error::walk_error(error)),
         };
-        if !entry.file_type().is_file() {
+        if !entry.file_type.is_file() {
             continue;
         }
         let path = entry.path();

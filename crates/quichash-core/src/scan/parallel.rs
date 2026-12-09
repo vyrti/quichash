@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crossbeam_channel::{Sender, bounded};
-use jwalk::WalkDir;
+use dua_core::Order;
 use rayon::prelude::*;
 
 use super::{ScanResults, ScanRoot, ScannedFile, is_excluded, issue};
@@ -98,37 +98,39 @@ pub(crate) fn walk_root(
 ) -> usize {
     // Prune ignored directories before traversal so directory-only patterns
     // also exclude every descendant in the parallel walker.
-    let mut walker = WalkDir::new(&root.path)
+    let root_path = root.path.clone();
+    let handler = root.ignore.clone();
+    let walker = dua_core::walk(
+        &root.path,
         // Discovery overlaps the global Rayon hashing pool. A small dedicated
         // walker pool avoids doubling the runnable thread count.
-        .parallelism(jwalk::Parallelism::RayonNewPool(2))
-        .skip_hidden(false) // Don't skip hidden files
-        .follow_links(false);
-    if let Some(handler) = root.ignore.clone() {
-        let root_path = root.path.clone();
-        walker = walker.process_read_dir(move |_depth, _dir, _state, children| {
-            for child_result in children.iter_mut() {
-                let Ok(child) = child_result else {
-                    continue;
-                };
-                if child.file_type.is_dir()
-                    && child
-                        .path()
-                        .strip_prefix(&root_path)
-                        .is_ok_and(|relative| handler.should_ignore(relative, true))
-                {
-                    child.read_children = None;
-                }
+        2,
+        Order::ParentFirst,
+        dua_core::Options::default(),
+        move |entry| {
+            if !entry.file_type.is_dir() {
+                return true;
             }
-        });
-    }
+            let Some(handler) = handler.as_ref() else {
+                return true;
+            };
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(&root_path) else {
+                return true;
+            };
+            if relative.as_os_str().is_empty() {
+                return true;
+            }
+            !handler.should_ignore(relative, true)
+        },
+    );
 
     let mut discovered = 0_usize;
     for entry_result in walker {
         match entry_result {
             Ok(entry) => {
                 // Only process regular files
-                if !entry.file_type().is_file() {
+                if !entry.file_type.is_file() {
                     continue;
                 }
                 let path = entry.path();

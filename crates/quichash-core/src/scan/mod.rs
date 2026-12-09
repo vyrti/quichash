@@ -374,7 +374,7 @@ impl ScanEngine {
         writer.flush().map_err(write_error)
     }
 
-    /// Walk directory using jwalk and send file paths to channel as they're discovered
+    /// Walk directory using dua-core and send file paths to channel as they're discovered
     ///
     /// Returns an error if any part of the tree could not be listed, after
     /// sending every file that could be.

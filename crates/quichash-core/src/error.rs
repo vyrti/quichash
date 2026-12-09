@@ -363,17 +363,16 @@ impl HashUtilityError {
 
 /// Convert a directory-walk failure, keeping the path it concerns.
 #[cfg(feature = "filesystem")]
-pub(crate) fn walk_error(error: jwalk::Error) -> HashUtilityError {
+pub(crate) fn walk_error(error: dua_core::Error) -> HashUtilityError {
     let path = error.path().map(std::path::Path::to_path_buf);
-    let message = error.to_string();
-    match error.into_io_error() {
-        Some(source) => HashUtilityError::from_io_error(source, "reading directory", path),
-        None => HashUtilityError::IoError {
-            path,
-            operation: "walking directory".to_owned(),
-            source: io::Error::other(message),
-        },
-    }
+    let io_error = error.io_error();
+    // `dua_core::Error` only exposes `&io::Error`, so rebuild an equivalent
+    // error; traversal errors only need `kind()` (and the raw OS code).
+    let source = match io_error.raw_os_error() {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::new(io_error.kind(), io_error.to_string()),
+    };
+    HashUtilityError::from_io_error(source, "reading directory", path)
 }
 
 // Default From implementation for io::Error (without context)
