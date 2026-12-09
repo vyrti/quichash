@@ -17,8 +17,6 @@ pub(crate) mod manifest_io;
 pub(crate) mod path_codec;
 pub(crate) mod quichash;
 
-pub(crate) use hashdeep::HashdeepRecord;
-
 /// Database entry with metadata
 #[derive(Debug, Clone)]
 pub struct DatabaseEntry {
@@ -114,7 +112,7 @@ impl DatabaseHandler {
 
     /// Write a single hash entry to the output writer
     pub fn write_entry(
-        writer: &mut impl Write,
+        writer: &mut (impl Write + ?Sized),
         hash: &str,
         algorithm: &str,
         fast_mode: bool,
@@ -125,7 +123,7 @@ impl DatabaseHandler {
 
     /// Write hashdeep format header
     pub fn write_hashdeep_header(
-        writer: &mut impl Write,
+        writer: &mut (impl Write + ?Sized),
         algorithms: &[String],
     ) -> std::io::Result<()> {
         hashdeep::write_hashdeep_header(writer, algorithms)
@@ -133,7 +131,7 @@ impl DatabaseHandler {
 
     /// Write a single entry in hashdeep format
     pub fn write_hashdeep_entry(
-        writer: &mut impl Write,
+        writer: &mut (impl Write + ?Sized),
         size: u64,
         hashes: &[String],
         path: &Path,
@@ -161,7 +159,7 @@ impl DatabaseHandler {
 
     /// Write every manifest digest in QuicHash or hashdeep format.
     pub fn write_manifest(
-        writer: &mut impl Write,
+        writer: &mut (impl Write + ?Sized),
         manifest: &Manifest,
         format: DatabaseFormat,
     ) -> std::io::Result<()> {
@@ -179,12 +177,5 @@ impl DatabaseHandler {
         algorithms: &[String],
     ) -> Option<Vec<(PathBuf, DatabaseEntry)>> {
         hashdeep::parse_hashdeep_line(line, algorithms)
-    }
-
-    pub(crate) fn parse_hashdeep_record(
-        line: &path_codec::RawLine<'_>,
-        expected_hash_count: Option<usize>,
-    ) -> Option<HashdeepRecord> {
-        hashdeep::parse_hashdeep_record_raw(line, expected_hash_count)
     }
 }

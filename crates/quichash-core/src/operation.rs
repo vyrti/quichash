@@ -62,36 +62,3 @@ pub trait OperationObserver: Send + Sync {
 pub struct NoopObserver;
 
 impl OperationObserver for NoopObserver {}
-
-/// Internal no-op adapter retained while legacy engines are exposed through
-/// the structured observer API.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LegacyProgress;
-
-#[allow(dead_code)]
-impl LegacyProgress {
-    pub(crate) fn new(_length: u64) -> Self {
-        Self
-    }
-    pub(crate) fn set_style(&self, _style: LegacyProgressStyle) {}
-    pub(crate) fn set_message(&self, _message: impl Into<String>) {}
-    pub(crate) fn set_length(&self, _length: u64) {}
-    pub(crate) fn inc(&self, _amount: u64) {}
-    pub(crate) fn set_position(&self, _position: u64) {}
-    pub(crate) fn finish_and_clear(&self) {}
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LegacyProgressStyle;
-
-impl LegacyProgressStyle {
-    pub(crate) fn default_bar() -> Self {
-        Self
-    }
-    pub(crate) fn template(self, _template: &str) -> Result<Self, std::convert::Infallible> {
-        Ok(self)
-    }
-    pub(crate) fn progress_chars(self, _characters: &str) -> Self {
-        self
-    }
-}

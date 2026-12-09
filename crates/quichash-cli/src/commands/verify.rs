@@ -1,26 +1,32 @@
+use std::ffi::OsStr;
+
 use quichash_core::error::HashUtilityError;
-use quichash_core::path_utils::display_path;
+use quichash_core::path_utils::{display_path, path_text};
 use quichash_core::verify::{self, VerifyEngine};
-use quichash_core::wildcard;
+
+use super::{Completion, expand_pattern};
 
 /// Handle the verify command: compare database with directory
+///
+/// Returns [`Completion::IssuesFound`] when any file changed, is missing, is
+/// new, or could not be checked, so that the process exits with status 1.
 pub fn handle_verify_command(
-    database_pattern: &str,
-    directory_pattern: &str,
+    database_pattern: &OsStr,
+    directory_pattern: &OsStr,
     parallel: bool,
     json: bool,
-) -> Result<(), HashUtilityError> {
+) -> Result<Completion, HashUtilityError> {
     let engine = VerifyEngine::with_parallel(parallel);
 
     // Expand wildcard patterns
-    let databases = wildcard::expand_pattern(database_pattern)?;
-    let directories = wildcard::expand_pattern(directory_pattern)?;
+    let databases = expand_pattern(database_pattern)?;
+    let directories = expand_pattern(directory_pattern)?;
 
     // Verify all matched paths are valid
     for db in &databases {
         if !db.is_file() {
             return Err(HashUtilityError::InvalidArguments {
-                message: format!("Database path '{}' is not a file", db.display()),
+                message: format!("Database path '{}' is not a file", display_path(db)),
             });
         }
     }
@@ -28,7 +34,7 @@ pub fn handle_verify_command(
     for dir in &directories {
         if !dir.is_dir() {
             return Err(HashUtilityError::InvalidArguments {
-                message: format!("Path '{}' is not a directory", dir.display()),
+                message: format!("Path '{}' is not a directory", display_path(dir)),
             });
         }
     }
@@ -44,10 +50,9 @@ pub fn handle_verify_command(
     }
 
     // Aggregate results if multiple verifications were performed
-    let (_database, _directory, report) = if all_reports.len() == 1 {
+    let report = if all_reports.len() == 1 {
         // Single verification - use the report as-is
-        let (db, dir, rep) = all_reports.into_iter().next().unwrap();
-        (db, dir, rep)
+        all_reports.remove(0).2
     } else {
         // Multiple verifications - aggregate the reports
         let mut aggregated_report = verify::VerifyReport {
@@ -55,15 +60,15 @@ pub fn handle_verify_command(
             mismatches: Vec::new(),
             missing_files: Vec::new(),
             new_files: Vec::new(),
+            failures: Vec::new(),
         };
 
-        let mut first_pair = None;
         for (db, dir, report) in all_reports {
             if !json {
-                println!(
+                outln!(
                     "\n=== Verification: {} against {} ===",
-                    db.display(),
-                    dir.display()
+                    display_path(&db),
+                    display_path(&dir)
                 );
                 display_verify_report(&report);
             }
@@ -72,15 +77,11 @@ pub fn handle_verify_command(
             aggregated_report.mismatches.extend(report.mismatches);
             aggregated_report.missing_files.extend(report.missing_files);
             aggregated_report.new_files.extend(report.new_files);
-            if first_pair.is_none() {
-                first_pair = Some((db, dir));
-            }
+            aggregated_report.failures.extend(report.failures);
         }
-
-        // Use the first database and directory for metadata
-        let (first_db, first_dir) = first_pair.unwrap();
-        (first_db, first_dir, aggregated_report)
+        aggregated_report
     };
+    let completion = Completion::from_issues(report.has_issues());
 
     // Output results based on format
     if json {
@@ -95,7 +96,9 @@ pub fn handle_verify_command(
             timestamp: String,
             database_pattern: String,
             directory_pattern: String,
+            #[serde(serialize_with = "quichash_core::path_utils::serialize_paths")]
             databases_verified: Vec<std::path::PathBuf>,
+            #[serde(serialize_with = "quichash_core::path_utils::serialize_paths")]
             directories_verified: Vec<std::path::PathBuf>,
         }
 
@@ -103,8 +106,8 @@ pub fn handle_verify_command(
             report,
             metadata: VerifyMetadata {
                 timestamp: chrono::Utc::now().to_rfc3339(),
-                database_pattern: database_pattern.to_string(),
-                directory_pattern: directory_pattern.to_string(),
+                database_pattern: path_text(database_pattern.as_ref()).into_owned(),
+                directory_pattern: path_text(directory_pattern.as_ref()).into_owned(),
                 databases_verified: databases,
                 directories_verified: directories,
             },
@@ -116,21 +119,19 @@ pub fn handle_verify_command(
             }
         })?;
 
-        println!("{}", json_output);
+        outln!("{}", json_output);
     } else {
         // Display report in plain text
         display_verify_report(&report);
     }
 
-    Ok(())
+    Ok(completion)
 }
 
 fn display_verify_report(report: &verify::VerifyReport) {
-    let has_issues = !report.mismatches.is_empty()
-        || !report.missing_files.is_empty()
-        || !report.new_files.is_empty();
-    println!("\n================================================================");
-    println!(
+    let has_issues = report.has_issues();
+    outln!("\n================================================================");
+    outln!(
         "{}",
         if has_issues {
             "                  FILE CHANGES DETECTED                         "
@@ -138,57 +139,71 @@ fn display_verify_report(report: &verify::VerifyReport) {
             "                       ALL GOOD                                 "
         }
     );
-    println!("================================================================\n");
-    println!("Verification Summary:");
-    println!("  Matches:        {}", report.matches);
-    println!("  Mismatches:     {}", report.mismatches.len());
-    println!("  Missing files:  {}", report.missing_files.len());
-    println!("  New files:      {}", report.new_files.len());
+    outln!("================================================================\n");
+    outln!("Verification Summary:");
+    outln!("  Matches:        {}", report.matches);
+    outln!("  Mismatches:     {}", report.mismatches.len());
+    outln!("  Missing files:  {}", report.missing_files.len());
+    outln!("  New files:      {}", report.new_files.len());
+    outln!("  Failures:       {}", report.failures.len());
     if !has_issues {
-        println!("\nAll files match the database. No changes detected.");
-        println!("Total files verified: {}", report.matches);
+        outln!("\nAll files match the database. No changes detected.");
+        outln!("Total files verified: {}", report.matches);
         return;
     }
     if !report.mismatches.is_empty() {
-        println!(
+        outln!(
             "\n--- Files with Changed Hashes ({}) ---",
             report.mismatches.len()
         );
         for mismatch in &report.mismatches {
-            println!("\n  File: {}", display_path(&mismatch.path));
-            println!("    Expected: {}", mismatch.expected);
-            println!("    Actual:   {}", mismatch.actual);
+            outln!("\n  File: {}", display_path(&mismatch.path));
+            outln!("    Expected: {}", mismatch.expected);
+            outln!("    Actual:   {}", mismatch.actual);
         }
-        println!("----------------------------------------------------------------");
+        outln!("----------------------------------------------------------------");
     }
     if !report.missing_files.is_empty() {
-        println!("\n--- Deleted Files ({}) ---", report.missing_files.len());
-        println!("(in database but not in filesystem)");
+        outln!("\n--- Deleted Files ({}) ---", report.missing_files.len());
+        outln!("(in database but not in filesystem)");
         for path in &report.missing_files {
-            println!("  - {}", display_path(path));
+            outln!("  - {}", display_path(path));
         }
-        println!("----------------------------------------------------------------");
+        outln!("----------------------------------------------------------------");
     }
     if !report.new_files.is_empty() {
-        println!("\n--- New Files ({}) ---", report.new_files.len());
-        println!("(in filesystem but not in database)");
+        outln!("\n--- New Files ({}) ---", report.new_files.len());
+        outln!("(in filesystem but not in database)");
         for path in &report.new_files {
-            println!("  + {}", display_path(path));
+            outln!("  + {}", display_path(path));
         }
-        println!("----------------------------------------------------------------");
+        outln!("----------------------------------------------------------------");
     }
-    println!("\n================================================================");
-    println!(
+    if !report.failures.is_empty() {
+        outln!("\n--- Failures ({}) ---", report.failures.len());
+        outln!("(could not be verified; verification is incomplete)");
+        for failure in &report.failures {
+            // Messages can quote file names, so keep them on one line.
+            let message = failure.message.replace('\n', " ");
+            match &failure.path {
+                Some(path) => outln!("  ! {}: {}", display_path(path), message),
+                None => outln!("  ! {}", message),
+            }
+        }
+        outln!("----------------------------------------------------------------");
+    }
+    outln!("\n================================================================");
+    outln!(
         "Total files checked:      {}",
         report.matches + report.mismatches.len()
     );
-    println!(
+    outln!(
         "Total files in database:  {}",
         report.matches + report.mismatches.len() + report.missing_files.len()
     );
-    println!(
+    outln!(
         "Total files in filesystem: {}",
         report.matches + report.mismatches.len() + report.new_files.len()
     );
-    println!("================================================================");
+    outln!("================================================================");
 }

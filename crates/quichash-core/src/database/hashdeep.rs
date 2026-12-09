@@ -18,7 +18,10 @@ pub(crate) struct HashdeepRecord {
 
 /// Write hashdeep format header
 /// Includes metadata and column definitions
-pub fn write_hashdeep_header(writer: &mut impl Write, algorithms: &[String]) -> io::Result<()> {
+pub fn write_hashdeep_header(
+    writer: &mut (impl Write + ?Sized),
+    algorithms: &[String],
+) -> io::Result<()> {
     writeln!(writer, "%%%% HASHDEEP-1.0")?;
     writeln!(writer, "%%%% size,{},filename", algorithms.join(","))?;
     writeln!(writer, "## Invoked from: hash utility")?;
@@ -32,19 +35,45 @@ pub fn write_hashdeep_header(writer: &mut impl Write, algorithms: &[String]) -> 
 ///
 /// Like hashdeep itself, the filename is written as its raw bytes, so names
 /// that are not valid UTF-8 are kept intact.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidInput`], without writing anything, if the
+/// row cannot be represented: a file name containing a line break, or a
+/// missing or malformed digest.
 pub fn write_hashdeep_entry(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     size: u64,
     hashes: &[String],
     path: &Path,
 ) -> io::Result<()> {
-    write!(writer, "{}", size)?;
-    for hash in hashes {
-        write!(writer, ",{}", hash)?;
+    let name = path_codec::path_bytes(path);
+    if name.contains(&b'\n') || name.contains(&b'\r') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the hashdeep format cannot represent a file name that contains a line break; \
+             use the QuicHash format",
+        ));
     }
-    writer.write_all(b",")?;
-    writer.write_all(&path_codec::path_bytes(path))?;
-    writer.write_all(b"\n")
+    if hashes.is_empty()
+        || hashes
+            .iter()
+            .any(|hash| hash.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "every hashdeep row needs a hexadecimal digest for each declared algorithm",
+        ));
+    }
+    let mut row = size.to_string().into_bytes();
+    for hash in hashes {
+        row.push(b',');
+        row.extend_from_slice(hash.as_bytes());
+    }
+    row.push(b',');
+    row.extend_from_slice(&name);
+    row.push(b'\n');
+    writer.write_all(&row)
 }
 
 pub(crate) fn read_hashdeep_database_from(

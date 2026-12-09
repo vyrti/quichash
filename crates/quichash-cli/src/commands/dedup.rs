@@ -2,6 +2,8 @@ use std::path::Path;
 
 use quichash_core::dedup::DedupEngine;
 use quichash_core::error::HashUtilityError;
+use quichash_core::output::write_atomic;
+use quichash_core::path_utils::display_path;
 
 /// Handle the dedup command: find duplicate files in a directory
 pub fn handle_dedup_command(
@@ -102,7 +104,7 @@ pub fn handle_dedup_command(
                 )
                 .unwrap();
                 for path in &group.paths {
-                    writeln!(&mut output_str, "    {}", path.display()).unwrap();
+                    writeln!(&mut output_str, "    {}", display_path(path)).unwrap();
                 }
             }
         } else {
@@ -115,25 +117,23 @@ pub fn handle_dedup_command(
 
     // Write to output destination
     if let Some(output_path) = output {
-        // Write to file
-        std::fs::write(output_path, output_content).map_err(|e| {
-            HashUtilityError::from_io_error(e, "writing output", Some(output_path.to_path_buf()))
-        })?;
+        // Write to file, replacing it only once complete
+        write_atomic(output_path, output_content.as_bytes())?;
 
         // Display summary to stdout
-        println!("Dedup report written to: {}", output_path.display());
-        println!("\nSummary:");
-        println!("  Files scanned:     {}", report.stats.files_scanned);
-        println!("  Duplicate groups:  {}", report.stats.duplicate_groups);
-        println!("  Duplicate files:   {}", report.stats.duplicate_files);
-        println!(
+        outln!("Dedup report written to: {}", display_path(output_path));
+        outln!("\nSummary:");
+        outln!("  Files scanned:     {}", report.stats.files_scanned);
+        outln!("  Duplicate groups:  {}", report.stats.duplicate_groups);
+        outln!("  Duplicate files:   {}", report.stats.duplicate_files);
+        outln!(
             "  Wasted space:      {} ({:.2} MB)",
             report.stats.wasted_space,
             report.stats.wasted_space as f64 / 1_048_576.0
         );
     } else {
         // Write to stdout
-        print!("{}", output_content);
+        out!("{}", output_content);
     }
 
     Ok(())

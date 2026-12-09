@@ -2,13 +2,18 @@
 // Handles recursive directory traversal and hash computation
 
 use crossbeam_channel::Sender;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::database::DatabaseFormat;
 use crate::error::HashUtilityError;
-use crate::hash::HashComputer;
+use crate::hash::{Algorithm, HashComputer};
+use crate::ignore_handler::IgnoreHandler;
+use crate::manifest::OperationIssue;
+use crate::output::{AtomicFile, canonical_location};
 
 mod parallel;
 mod sequential;
@@ -28,6 +33,13 @@ pub struct ScanStats {
     #[serde(serialize_with = "serialize_duration")]
     /// Elapsed scan time, serialized as seconds.
     pub duration: Duration,
+    /// Directory that database paths are relative to: the scanned directory,
+    /// or the closest common ancestor when several directories were scanned.
+    #[serde(serialize_with = "crate::path_utils::serialize_path")]
+    pub base_directory: PathBuf,
+    /// Files that could not be hashed or recorded and directories that could
+    /// not be listed. Any failure means the database is incomplete.
+    pub failures: Vec<OperationIssue>,
 }
 
 // Helper function to serialize Duration as seconds
@@ -38,12 +50,49 @@ where
     serializer.serialize_f64(duration.as_secs_f64())
 }
 
+/// One successfully hashed file, before it is written.
+pub(crate) struct ScannedFile {
+    /// Absolute path below one of the canonical scan roots.
+    pub(crate) path: PathBuf,
+    pub(crate) hash: String,
+    pub(crate) size: u64,
+}
+
+/// Hashing results collected from every scan root.
+#[derive(Default)]
+pub(crate) struct ScanResults {
+    pub(crate) files: Vec<ScannedFile>,
+    pub(crate) files_failed: usize,
+    pub(crate) failures: Vec<OperationIssue>,
+}
+
+impl ScanResults {
+    pub(crate) fn fail_file(&mut self, path: PathBuf, error: &HashUtilityError) {
+        self.files_failed += 1;
+        self.failures.push(issue(Some(path), error));
+    }
+}
+
+pub(crate) fn issue(path: Option<PathBuf>, error: &HashUtilityError) -> OperationIssue {
+    OperationIssue {
+        path,
+        message: error.to_string(),
+    }
+}
+
+/// A canonical scan root together with its `.hashignore` rules.
+pub(crate) struct ScanRoot {
+    pub(crate) path: PathBuf,
+    pub(crate) ignore: Option<Arc<IgnoreHandler>>,
+}
+
 /// Engine for scanning directories and generating hash databases
 pub struct ScanEngine {
     computer: HashComputer,
     parallel: bool,
     fast_mode: bool,
     use_ignore: bool,
+    compress: bool,
     format: DatabaseFormat,
     excluded_output: Option<PathBuf>,
 }
@@ -51,14 +100,7 @@ pub struct ScanEngine {
 impl ScanEngine {
     /// Create a new ScanEngine with default settings
     pub fn new() -> Self {
-        Self {
-            computer: HashComputer::new(),
-            parallel: false,
-            fast_mode: false,
-            use_ignore: true,
-            format: DatabaseFormat::Quichash,
-            excluded_output: None,
-        }
+        Self::with_parallel(false)
     }
 
     /// Create a new ScanEngine with parallel processing enabled
@@ -68,6 +110,7 @@ impl ScanEngine {
             parallel,
             fast_mode: false,
             use_ignore: true,
+            compress: false,
             format: DatabaseFormat::Quichash,
             excluded_output: None,
         }
@@ -91,10 +134,19 @@ impl ScanEngine {
         self
     }
 
+    /// Write the database through Zstandard compression.
+    ///
+    /// Only the QuicHash format can be compressed. The caller chooses the
+    /// output name; see [`crate::database::DatabaseHandler::canonical_output_path`].
+    pub fn with_compression(mut self, compress: bool) -> Self {
+        self.compress = compress;
+        self
+    }
+
     /// Exclude an additional output path from traversal.
     ///
-    /// This is useful when a scan writes a temporary plain database before
-    /// replacing an existing compressed database at a different path.
+    /// The output database and its temporary file are always excluded; this
+    /// adds one more path, for example another database written next to it.
     pub fn with_excluded_output(mut self, path: impl Into<PathBuf>) -> Self {
         self.excluded_output = Some(path.into());
         self
@@ -115,87 +167,217 @@ impl ScanEngine {
         algorithm: &str,
         output: &Path,
     ) -> Result<ScanStats, ScanError> {
+        self.scan_directories(&[root.to_owned()], algorithm, output)
+    }
+
+    /// Scan several directories into one database.
+    ///
+    /// Paths are written relative to the closest common ancestor of the
+    /// directories (reported as [`ScanStats::base_directory`]), so files from
+    /// different directories cannot collide; verify the database against
+    /// that directory. A directory nested inside another one is scanned once.
+    ///
+    /// The database is written to a temporary file and moves to `output`
+    /// only when complete, so an existing database is never truncated by a
+    /// failed scan. Entries are sorted by path. Files that cannot be hashed
+    /// are skipped and reported in [`ScanStats::failures`].
+    pub fn scan_directories(
+        &self,
+        roots: &[PathBuf],
+        algorithm: &str,
+        output: &Path,
+    ) -> Result<ScanStats, ScanError> {
         let start_time = Instant::now();
-
-        // Canonicalize root directory for consistent path handling
-        let canonical_root = root.canonicalize().map_err(|e| {
-            HashUtilityError::from_io_error(e, "scanning directory", Some(root.to_path_buf()))
-        })?;
-
-        // Get absolute path of output file to exclude it from scan
-        // We need to get the absolute path before the file exists
-        let output_absolute = if output.is_absolute() {
-            output.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(output))
-                .unwrap_or_else(|_| output.to_path_buf())
-        };
-        let excluded_output_absolute = self.excluded_output.as_ref().map(|path| {
-            if path.is_absolute() {
-                path.clone()
-            } else {
-                std::env::current_dir()
-                    .map(|cwd| cwd.join(path))
-                    .unwrap_or_else(|_| path.clone())
-            }
-        });
-
-        // Collect all files in the directory tree (only for sequential mode)
-        println!("Scanning directory: {}", root.display());
-        let files = if !self.parallel {
-            let mut files = sequential::collect_files_with_exclusion(
-                self.use_ignore,
-                root,
-                Some(&output_absolute),
-            )?;
-            if let Some(excluded) = excluded_output_absolute
-                .as_ref()
-                .and_then(|path| path.canonicalize().ok())
-            {
-                files.retain(|path| path.canonicalize().ok().as_ref() != Some(&excluded));
-            }
-            files
-        } else {
-            // For parallel mode, we don't pre-collect files
-            Vec::new()
-        };
-
-        if !self.parallel {
-            println!("Found {} files to process", files.len());
+        let parsed = Algorithm::from_str(algorithm)?;
+        if !parsed.is_available() {
+            return Err(HashUtilityError::AlgorithmUnavailable {
+                algorithm: parsed.to_string(),
+                feature: parsed.required_feature(),
+            });
         }
-
-        if self.fast_mode {
-            println!("Fast mode enabled: sampling first, middle, and last 100MB of large files");
+        if self.compress && self.format == DatabaseFormat::Hashdeep {
+            return Err(HashUtilityError::InvalidArguments {
+                message:
+                    "hashdeep output cannot be compressed; use QuicHash format with --compress"
+                        .to_owned(),
+            });
         }
+        let (base_directory, roots) = self.prepare_roots(roots)?;
 
-        if self.parallel {
-            parallel::scan_parallel(
-                self.format,
-                self.fast_mode,
-                self.use_ignore,
-                algorithm,
-                output,
-                &canonical_root,
-                &output_absolute,
-                excluded_output_absolute.as_deref(),
-                start_time,
-            )
+        let file = AtomicFile::create(output)?;
+        let excluded: Vec<PathBuf> = [
+            Some(file.temporary_path()),
+            Some(file.destination()),
+            Some(output),
+            self.excluded_output.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(canonical_location)
+        .collect();
+
+        let algorithm_name = parsed.canonical_name();
+        let mut results = if self.parallel {
+            parallel::scan_parallel(self.fast_mode, &roots, &excluded, algorithm_name)?
         } else {
             sequential::scan_sequential(
                 &self.computer,
-                self.format,
                 self.fast_mode,
+                &roots,
+                &excluded,
+                algorithm_name,
+            )?
+        };
+
+        let mut files = std::mem::take(&mut results.files);
+        files.sort_by_cached_key(|file| {
+            crate::manifest::canonical_path_bytes(relative_to(&file.path, &base_directory))
+        });
+        let mut written = Vec::with_capacity(files.len());
+        let mut write = |writer: &mut dyn Write| {
+            self.write_database(
+                writer,
+                algorithm_name,
                 &files,
-                algorithm,
+                &base_directory,
+                &mut written,
                 output,
-                &canonical_root,
-                start_time,
             )
+        };
+        let file = if self.compress {
+            crate::database::compression::compress_into(file, output, write)?
+        } else {
+            let mut file = file;
+            write(&mut file)?;
+            file
+        };
+        file.commit()?;
+
+        let mut files_processed = 0;
+        let mut total_bytes = 0_u64;
+        for (file, result) in files.into_iter().zip(written) {
+            match result {
+                Ok(()) => {
+                    files_processed += 1;
+                    total_bytes = total_bytes.saturating_add(file.size);
+                }
+                Err(error) => results.fail_file(file.path, &error),
+            }
         }
+        results
+            .failures
+            .sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(ScanStats {
+            files_processed,
+            files_failed: results.files_failed,
+            total_bytes,
+            duration: start_time.elapsed(),
+            base_directory,
+            failures: results.failures,
+        })
+    }
+
+    /// Canonicalize roots, require directories, drop roots nested in other
+    /// roots, and return their closest common ancestor.
+    fn prepare_roots(&self, roots: &[PathBuf]) -> Result<(PathBuf, Vec<ScanRoot>), ScanError> {
+        if roots.is_empty() {
+            return Err(HashUtilityError::InvalidArguments {
+                message: "at least one directory to scan is required".to_owned(),
+            });
+        }
+        let mut canonical = Vec::with_capacity(roots.len());
+        for root in roots {
+            let path = root.canonicalize().map_err(|e| {
+                HashUtilityError::from_io_error(e, "scanning directory", Some(root.to_path_buf()))
+            })?;
+            if !path.is_dir() {
+                return Err(HashUtilityError::DirectoryNotFound {
+                    path: root.to_path_buf(),
+                });
+            }
+            canonical.push(path);
+        }
+        canonical.sort();
+        canonical.dedup();
+        let mut kept: Vec<PathBuf> = Vec::with_capacity(canonical.len());
+        for path in canonical {
+            if !kept.iter().any(|root| path.starts_with(root)) {
+                kept.push(path);
+            }
+        }
+        let mut base = kept[0].clone();
+        for root in &kept[1..] {
+            while !root.starts_with(&base) && base.pop() {}
+        }
+        let roots = kept
+            .into_iter()
+            .map(|path| {
+                let ignore = if self.use_ignore {
+                    Some(Arc::new(IgnoreHandler::new(&path)?))
+                } else {
+                    None
+                };
+                Ok(ScanRoot { path, ignore })
+            })
+            .collect::<Result<_, HashUtilityError>>()?;
+        Ok((base, roots))
+    }
+
+    /// Write the header and one row per file. `written` receives one result
+    /// per file; a file whose name the format cannot represent is skipped.
+    fn write_database(
+        &self,
+        writer: &mut dyn Write,
+        algorithm: &str,
+        files: &[ScannedFile],
+        base: &Path,
+        written: &mut Vec<Result<(), HashUtilityError>>,
+        output: &Path,
+    ) -> Result<(), HashUtilityError> {
+        let write_error = |error: std::io::Error| {
+            HashUtilityError::from_io_error(error, "writing database", Some(output.to_owned()))
+        };
+        let mut writer = std::io::BufWriter::new(writer);
+        if self.format == DatabaseFormat::Hashdeep {
+            crate::database::hashdeep::write_hashdeep_header(&mut writer, &[algorithm.to_owned()])
+                .map_err(write_error)?;
+        }
+        for file in files {
+            let path = relative_to(&file.path, base);
+            let result = match self.format {
+                DatabaseFormat::Quichash => crate::database::quichash::write_entry(
+                    &mut writer,
+                    &file.hash,
+                    algorithm,
+                    self.fast_mode,
+                    path,
+                ),
+                DatabaseFormat::Hashdeep => crate::database::hashdeep::write_hashdeep_entry(
+                    &mut writer,
+                    file.size,
+                    std::slice::from_ref(&file.hash),
+                    path,
+                ),
+            };
+            match result {
+                Ok(()) => written.push(Ok(())),
+                // Nothing was written for a name the format cannot hold.
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    written.push(Err(HashUtilityError::DatabaseWriteError {
+                        path: file.path.clone(),
+                        reason: error.to_string(),
+                    }));
+                }
+                Err(error) => return Err(write_error(error)),
+            }
+        }
+        writer.flush().map_err(write_error)
     }
 
     /// Walk directory using jwalk and send file paths to channel as they're discovered
+    ///
+    /// Returns an error if any part of the tree could not be listed, after
+    /// sending every file that could be.
     pub fn walk_directory_streaming(
         root: &Path,
         sender: Sender<PathBuf>,
@@ -204,33 +386,102 @@ impl ScanEngine {
         additional_exclude_file: Option<&Path>,
         total_files_discovered: Arc<Mutex<usize>>,
     ) -> Result<(), ScanError> {
-        parallel::walk_directory_streaming(
-            root,
-            sender,
-            use_ignore,
-            exclude_file,
-            additional_exclude_file,
-            total_files_discovered,
-        )
+        let ignore = if use_ignore {
+            Some(Arc::new(IgnoreHandler::new(root)?))
+        } else {
+            None
+        };
+        let excluded: Vec<PathBuf> = [exclude_file, additional_exclude_file]
+            .into_iter()
+            .flatten()
+            .flat_map(|path| [Some(path.to_owned()), canonical_location(path)])
+            .flatten()
+            .collect();
+        let root = ScanRoot {
+            path: root.to_owned(),
+            ignore,
+        };
+        let mut failures = Vec::new();
+        let discovered = parallel::walk_root(&root, &sender, &excluded, &mut failures);
+        *total_files_discovered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) += discovered;
+        match failures.into_iter().next() {
+            Some(failure) => Err(HashUtilityError::VerificationFailed {
+                reason: failure.message,
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Helper function for collecting files
     pub fn collect_files(&self, root: &Path) -> Result<Vec<PathBuf>, ScanError> {
-        sequential::collect_files_with_exclusion(self.use_ignore, root, None)
+        self.collect_files_with_exclusion(root, None)
     }
 
     /// Helper function for collecting files with exclusion
+    ///
+    /// Fails if any part of the tree could not be listed.
     pub fn collect_files_with_exclusion(
         &self,
         root: &Path,
         exclude_file: Option<&Path>,
     ) -> Result<Vec<PathBuf>, ScanError> {
-        sequential::collect_files_with_exclusion(self.use_ignore, root, exclude_file)
+        if !root.is_dir() {
+            return Err(HashUtilityError::DirectoryNotFound {
+                path: root.to_path_buf(),
+            });
+        }
+        let ignore = if self.use_ignore {
+            Some(Arc::new(IgnoreHandler::new(root)?))
+        } else {
+            None
+        };
+        let excluded: Vec<PathBuf> = exclude_file
+            .into_iter()
+            .flat_map(|path| [Some(path.to_owned()), canonical_location(path)])
+            .flatten()
+            .collect();
+        let root = ScanRoot {
+            path: root.to_owned(),
+            ignore,
+        };
+        let mut files = Vec::new();
+        let mut failures = Vec::new();
+        sequential::collect_files(&root, &excluded, &mut files, &mut failures);
+        match failures.into_iter().next() {
+            Some(failure) => Err(HashUtilityError::VerificationFailed {
+                reason: failure.message,
+            }),
+            None => Ok(files),
+        }
     }
 }
 
 impl Default for ScanEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `path` relative to `base`, or unchanged when it is not below `base`.
+fn relative_to<'a>(path: &'a Path, base: &Path) -> &'a Path {
+    path.strip_prefix(base).unwrap_or(path)
+}
+
+/// Whether a discovered file should be skipped: an excluded output, or a path
+/// matched by the root's `.hashignore` rules.
+pub(crate) fn is_excluded(
+    root: &ScanRoot,
+    excluded: &[PathBuf],
+    path: &Path,
+    is_dir: bool,
+) -> bool {
+    if !is_dir && excluded.iter().any(|excluded| excluded == path) {
+        return true;
+    }
+    match (&root.ignore, path.strip_prefix(&root.path)) {
+        (Some(handler), Ok(relative)) => handler.should_ignore(relative, is_dir),
+        _ => false,
     }
 }

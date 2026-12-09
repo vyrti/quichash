@@ -2,6 +2,8 @@ use std::path::Path;
 
 use quichash_core::compare::CompareEngine;
 use quichash_core::error::HashUtilityError;
+use quichash_core::output::{ensure_not_input, write_atomic};
+use quichash_core::path_utils::display_path;
 
 /// Handle the compare command: compare two hash databases
 pub fn handle_compare_command(
@@ -10,6 +12,10 @@ pub fn handle_compare_command(
     output: Option<&Path>,
     format: &str,
 ) -> Result<(), HashUtilityError> {
+    if let Some(output_path) = output {
+        ensure_not_input(output_path, &[database1, database2])?;
+    }
+
     // Create compare engine and run comparison
     let engine = CompareEngine::new();
     let report = engine.compare(database1, database2)?;
@@ -35,33 +41,34 @@ pub fn handle_compare_command(
 
     // Write to output destination
     if let Some(output_path) = output {
-        // Write to file
-        std::fs::write(output_path, output_content).map_err(|e| {
-            HashUtilityError::from_io_error(e, "writing output", Some(output_path.to_path_buf()))
-        })?;
+        // Write to file, replacing it only once complete
+        write_atomic(output_path, output_content.as_bytes())?;
 
         // Display summary to stdout
-        println!("Comparison report written to: {}", output_path.display());
-        println!("\nDatabases:");
-        println!(
+        outln!(
+            "Comparison report written to: {}",
+            display_path(output_path)
+        );
+        outln!("\nDatabases:");
+        outln!(
             "  DB1: {} ({} files)",
-            report.db1_info.path.display(),
+            display_path(&report.db1_info.path),
             report.db1_total_files
         );
-        println!(
+        outln!(
             "  DB2: {} ({} files)",
-            report.db2_info.path.display(),
+            display_path(&report.db2_info.path),
             report.db2_total_files
         );
-        println!("\nSummary:");
-        println!("  Unchanged:  {} files", report.unchanged_files);
-        println!("  Changed:    {} files", report.changed_files.len());
-        println!("  Moved:      {} files", report.moved_files.len());
-        println!("  Removed:    {} files", report.removed_files.len());
-        println!("  Added:      {} files", report.added_files.len());
+        outln!("\nSummary:");
+        outln!("  Unchanged:  {} files", report.unchanged_files);
+        outln!("  Changed:    {} files", report.changed_files.len());
+        outln!("  Moved:      {} files", report.moved_files.len());
+        outln!("  Removed:    {} files", report.removed_files.len());
+        outln!("  Added:      {} files", report.added_files.len());
     } else {
         // Write to stdout
-        print!("{}", output_content);
+        out!("{}", output_content);
     }
 
     Ok(())

@@ -3,6 +3,7 @@
 
 use clap::{Parser, Subcommand};
 use quichash_core::error::HashUtilityError;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Hash Utility - Cryptographic hash computation and verification tool
@@ -40,7 +41,7 @@ pub struct Cli {
     /// File or wildcard pattern to hash (e.g., *.txt, file?.bin, \[abc\]*.jpg)
     /// If omitted, reads from stdin for piping
     #[arg(value_name = "FILE")]
-    pub file: Option<String>,
+    pub file: Option<OsString>,
 
     /// Hash text string directly instead of a file (e.g., --text "hello world")
     #[arg(
@@ -79,11 +80,12 @@ pub enum Command {
     /// Scan directory and generate hash database
     ///
     /// Recursively scans a directory and computes hashes for all files,
-    /// storing the results in a plain text database file.
+    /// storing the results in a plain text database file. Exits with status 1
+    /// if any file could not be hashed (the database is then incomplete).
     Scan {
         /// Directory or wildcard pattern to scan recursively (e.g., data/*/hashes)
         #[arg(short = 'd', long = "directory", value_name = "DIR")]
-        directory: String,
+        directory: OsString,
 
         /// Hash algorithm to use (use 'quichash list' to see all available algorithms)
         #[arg(
@@ -122,16 +124,18 @@ pub enum Command {
     /// Verify directory against hash database
     ///
     /// Compares current file hashes against a stored database to detect
-    /// modifications, deletions, and new files.
+    /// modifications, deletions, and new files. Exits with status 0 only if
+    /// every file matches; changed, missing, or new files, unreadable files,
+    /// and malformed database lines give status 1.
     Verify {
         /// Hash database file or wildcard pattern (e.g., *.qh, hashes?.qh)
         /// Supports QuicHash, hashdeep, two-column checksum files, and compressed .zst formats
         #[arg(short = 'b', long = "database", value_name = "FILE")]
-        database: String,
+        database: OsString,
 
         /// Directory or wildcard pattern to verify (e.g., data/*, dir?)
         #[arg(short = 'd', long = "directory", value_name = "DIR")]
-        directory: String,
+        directory: OsString,
 
         /// Sequential mode for old HDDs (processes files one by one instead of parallel)
         #[arg(long = "hdd")]
@@ -253,7 +257,7 @@ pub fn parse_args() -> Result<Cli, HashUtilityError> {
                 || e.kind() == clap::error::ErrorKind::DisplayVersion
             {
                 // Print the help/version message and exit successfully
-                print!("{}", e);
+                out!("{}", e);
                 std::process::exit(0);
             }
 

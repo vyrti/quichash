@@ -44,13 +44,15 @@ pub struct DuplicateGroupWithSize {
     /// Digest shared by the group.
     pub hash: String,
     /// Paths with the shared digest.
+    #[serde(serialize_with = "crate::path_utils::serialize_paths")]
     pub paths: Vec<PathBuf>,
     /// Number of paths in the group.
     pub count: usize,
     /// Size of each file in the group.
     pub file_size: u64,
-    /// Reclaimable bytes if all but one copy were removed.
-    pub wasted_space: u64, // (count - 1) * file_size
+    /// Logical bytes reclaimable if all but one copy were removed. Hard links
+    /// to the same data are one copy.
+    pub wasted_space: u64,
 }
 
 impl DedupReport {
@@ -98,7 +100,7 @@ impl DedupReport {
                     group.hash, group.count, group.file_size, group.wasted_space
                 );
                 for path in &group.paths {
-                    println!("    {}", path.display());
+                    println!("    {}", crate::path_utils::display_path(path));
                 }
             }
         } else {
@@ -145,7 +147,11 @@ impl DedupReport {
                     count: dg.count,
                     file_size: dg.file_size,
                     wasted_space: dg.wasted_space,
-                    paths: dg.paths.iter().map(|p| p.display().to_string()).collect(),
+                    paths: dg
+                        .paths
+                        .iter()
+                        .map(|p| crate::path_utils::path_text(p).into_owned())
+                        .collect(),
                 })
                 .collect(),
         };

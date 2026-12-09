@@ -1,139 +1,61 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use super::report::{DuplicateGroup, EntryWithSize};
-use crate::database::{DatabaseFormat, DatabaseHandler};
-use crate::error::HashUtilityError;
+use crate::database::DatabaseFormat;
+use crate::hash::HashMode;
+use crate::manifest::Manifest;
 
-/// Read database and extract size information if available
-pub(crate) fn read_database_with_sizes(
-    path: &Path,
+/// One analysis entry per file, using the file's primary digest: the first in
+/// canonical algorithm order. Sizes are known only for hashdeep databases.
+pub(crate) fn entries_with_sizes(
+    manifest: &Manifest,
     format: DatabaseFormat,
-) -> Result<HashMap<PathBuf, EntryWithSize>, HashUtilityError> {
-    match format {
-        DatabaseFormat::Quichash => {
-            // QuicHash format doesn't have sizes
-            let db = DatabaseHandler::read_database(path)?;
-            Ok(db
-                .into_iter()
-                .map(|(path, entry)| {
-                    (
-                        path,
-                        EntryWithSize {
-                            hash: entry.hash,
-                            algorithm: entry.algorithm,
-                            fast_mode: entry.fast_mode,
-                            file_size: None,
-                        },
-                    )
-                })
-                .collect())
-        }
-        DatabaseFormat::Hashdeep => {
-            // Parse hashdeep format with sizes
-            read_hashdeep_with_sizes(path)
-        }
-    }
+) -> HashMap<PathBuf, EntryWithSize> {
+    manifest
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let digest = entry.digests.iter().min_by_key(|digest| digest.algorithm)?;
+            Some((
+                entry.relative_path.clone(),
+                EntryWithSize {
+                    hash: digest.to_hex(),
+                    algorithm: digest.algorithm.canonical_name().to_owned(),
+                    fast_mode: entry.mode == HashMode::Sampled,
+                    file_size: (format == DatabaseFormat::Hashdeep).then_some(entry.size),
+                },
+            ))
+        })
+        .collect()
 }
 
-/// Read hashdeep format database and extract file sizes
-pub(crate) fn read_hashdeep_with_sizes(
-    path: &Path,
-) -> Result<HashMap<PathBuf, EntryWithSize>, HashUtilityError> {
-    use crate::database::path_codec::{self, RawLine};
+type PathEntry<'a> = (&'a PathBuf, &'a EntryWithSize);
 
-    let mut reader = crate::database::compression::open_database_reader(path)?;
-
-    let mut entries = HashMap::new();
-    let mut algorithms: Vec<String> = Vec::new();
-    let mut buffer = Vec::new();
-
-    while path_codec::read_line_bytes(&mut reader, &mut buffer).map_err(|e| {
-        HashUtilityError::from_io_error(e, "reading database", Some(path.to_path_buf()))
-    })? {
-        let line = RawLine::new(&buffer);
-        let trimmed = line.text().trim();
-
-        // Skip empty lines and comments
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        // Parse header to get algorithm names
-        if trimmed.starts_with("%%%%") && trimmed.contains(',') {
-            let header_parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if header_parts.len() >= 2 {
-                let fields: Vec<&str> = header_parts[1].split(',').collect();
-                if fields.len() >= 3 {
-                    algorithms = fields[1..fields.len() - 1]
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect();
-                }
-            }
-            continue;
-        }
-
-        // Skip other header lines
-        if trimmed.starts_with('%') {
-            continue;
-        }
-
-        let expected_hash_count = (!algorithms.is_empty()).then_some(algorithms.len());
-        let Some(record) = DatabaseHandler::parse_hashdeep_record(&line, expected_hash_count)
-        else {
-            continue;
-        };
-
-        // Use the first digest for compatibility with the analysis engine.
-        let hash = &record.hashes[0];
-        if hash.is_empty() {
-            continue;
-        }
-
-        let algorithm = algorithms
-            .first()
-            .cloned()
-            .unwrap_or_else(|| infer_algorithm_from_hash(hash));
-
-        entries.insert(
-            record.path,
-            EntryWithSize {
-                hash: hash.clone(),
-                algorithm,
-                fast_mode: false,
-                file_size: Some(record.size),
-            },
-        );
-    }
-
-    Ok(entries)
-}
-
-/// Find duplicate files (same hash, different paths)
+/// Find duplicate files: the same digest from the same algorithm and mode
+/// under different paths.
 pub(crate) fn find_duplicates(entries: &HashMap<PathBuf, EntryWithSize>) -> Vec<DuplicateGroup> {
-    // Group paths by hash
-    let mut hash_to_entries: HashMap<String, Vec<(&PathBuf, &EntryWithSize)>> = HashMap::new();
-
+    // Group paths by digest, algorithm, and mode
+    let mut groups: BTreeMap<(&str, &str, bool), Vec<PathEntry<'_>>> = BTreeMap::new();
     for (path, entry) in entries {
-        hash_to_entries
-            .entry(entry.hash.clone())
+        groups
+            .entry((&entry.hash, &entry.algorithm, entry.fast_mode))
             .or_default()
             .push((path, entry));
     }
 
     // Filter to only groups with duplicates
-    let mut duplicates: Vec<DuplicateGroup> = hash_to_entries
+    let mut duplicates: Vec<DuplicateGroup> = groups
         .into_iter()
-        .filter(|(_, paths)| paths.len() > 1)
-        .map(|(hash, mut items)| {
+        .filter(|(_, items)| items.len() > 1)
+        .map(|((hash, _, _), mut items)| {
             items.sort_by(|a, b| a.0.cmp(b.0));
             let count = items.len();
             let file_size = items.first().and_then(|(_, e)| e.file_size);
-            let wasted_space = file_size.map(|s| s * (count as u64 - 1));
+            let wasted_space = file_size.map(|s| s.saturating_mul(count as u64 - 1));
 
             DuplicateGroup {
-                hash,
+                hash: hash.to_owned(),
                 paths: items.into_iter().map(|(p, _)| p.clone()).collect(),
                 count,
                 file_size,
@@ -147,20 +69,8 @@ pub(crate) fn find_duplicates(entries: &HashMap<PathBuf, EntryWithSize>) -> Vec<
         b.wasted_space
             .cmp(&a.wasted_space)
             .then_with(|| a.hash.cmp(&b.hash))
+            .then_with(|| a.paths.cmp(&b.paths))
     });
 
     duplicates
-}
-
-/// Infer hash algorithm from hash string length
-pub(crate) fn infer_algorithm_from_hash(hash: &str) -> String {
-    match hash.len() {
-        32 => "md5".to_string(),
-        40 => "sha1".to_string(),
-        56 => "sha224".to_string(),
-        64 => "sha256".to_string(),
-        96 => "sha384".to_string(),
-        128 => "sha512".to_string(),
-        _ => "unknown".to_string(),
-    }
 }

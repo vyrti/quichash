@@ -1,11 +1,12 @@
 //! Manifest analysis.
 // Analyzes a single hash database and generates statistics
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::database::{DatabaseFormat, DatabaseHandler};
 use crate::error::HashUtilityError;
+use crate::operation::FailurePolicy;
 
 mod helpers;
 mod report;
@@ -46,28 +47,30 @@ impl AnalyzeEngine {
             DatabaseFormat::Hashdeep => "hashdeep",
         };
 
-        // Read database with size information
-        let entries = helpers::read_database_with_sizes(database_path, format)?;
+        // Read every digest; malformed lines are reported, not dropped.
+        let read =
+            DatabaseHandler::read_manifest_with_policy(database_path, FailurePolicy::Continue)?;
+        let entries = helpers::entries_with_sizes(&read.manifest, format);
 
         // Collect statistics
         let total_files = entries.len();
-        let mut algorithms: HashSet<String> = HashSet::new();
+        let mut algorithms: BTreeSet<String> = BTreeSet::new();
+        for entry in &read.manifest.entries {
+            for digest in &entry.digests {
+                algorithms.insert(digest.algorithm.canonical_name().to_owned());
+            }
+        }
         let mut fast_mode_files = 0;
         let mut normal_mode_files = 0;
-        let mut total_file_size: Option<u64> = None;
-        let mut has_sizes = false;
-
+        let has_sizes = format == DatabaseFormat::Hashdeep;
+        let mut total_file_size = 0_u64;
         for entry in entries.values() {
-            algorithms.insert(entry.algorithm.clone());
             if entry.fast_mode {
                 fast_mode_files += 1;
             } else {
                 normal_mode_files += 1;
             }
-            if let Some(size) = entry.file_size {
-                has_sizes = true;
-                *total_file_size.get_or_insert(0) += size;
-            }
+            total_file_size = total_file_size.saturating_add(entry.file_size.unwrap_or(0));
         }
 
         // Find duplicates
@@ -76,15 +79,14 @@ impl AnalyzeEngine {
         let duplicate_files: usize = duplicate_groups.iter().map(|g| g.count).sum();
         let unique_hashes = total_files - duplicate_files + duplicate_group_count;
 
-        // Calculate potential savings
-        let potential_savings: Option<u64> = if has_sizes {
-            Some(duplicate_groups.iter().filter_map(|g| g.wasted_space).sum())
-        } else {
-            None
-        };
-
-        let mut algo_list: Vec<String> = algorithms.into_iter().collect();
-        algo_list.sort();
+        // Calculate potential savings (logical sizes; hard links and sparse
+        // or compressed files are not known from a database).
+        let potential_savings: Option<u64> = has_sizes.then(|| {
+            duplicate_groups
+                .iter()
+                .filter_map(|g| g.wasted_space)
+                .fold(0_u64, u64::saturating_add)
+        });
 
         Ok(AnalyzeReport {
             database_path: database_path.to_path_buf(),
@@ -95,13 +97,14 @@ impl AnalyzeEngine {
                 duplicate_files,
                 database_file_size,
                 database_format: format_str.to_string(),
-                algorithms: algo_list,
+                algorithms: algorithms.into_iter().collect(),
                 fast_mode_files,
                 normal_mode_files,
-                total_file_size: if has_sizes { total_file_size } else { None },
+                total_file_size: has_sizes.then_some(total_file_size),
                 potential_savings,
             },
             duplicate_groups,
+            issues: read.issues,
         })
     }
 }

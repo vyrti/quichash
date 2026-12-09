@@ -1,7 +1,6 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::hash::{DefaultHasher, Hasher as _};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -11,10 +10,29 @@ use rayon::prelude::*;
 
 use crate::error::HashUtilityError;
 use crate::hash::HashComputer;
+use crate::hash::file::read_full;
 use crate::ignore_handler::IgnoreHandler;
 
+/// Identity of the storage behind a path. Hard links share one identity, so
+/// they are one copy of the data rather than duplicates of each other.
+pub(crate) type FileId = Option<(u64, u64)>;
+
+/// One hashed candidate: path, size, and storage identity.
+pub(crate) type HashedCandidate = (PathBuf, u64, FileId);
+
 type DedupScanResult =
-    Result<(HashMap<String, Vec<(PathBuf, u64)>>, usize, usize, u64), HashUtilityError>;
+    Result<(HashMap<String, Vec<HashedCandidate>>, usize, usize, u64), HashUtilityError>;
+
+#[cfg(unix)]
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_metadata: &fs::Metadata) -> FileId {
+    None
+}
 
 /// Sequential scan implementation
 pub(crate) fn scan_sequential(
@@ -23,9 +41,15 @@ pub(crate) fn scan_sequential(
     canonical_root: &Path,
     _start_time: Instant,
 ) -> DedupScanResult {
-    let files = collect_files(canonical_root)?;
-    println!("Found {} files to process", files.len());
-    hash_duplicate_candidates(computer, fast_mode, files, false)
+    let (files, walk_failures) = collect_files(canonical_root)?;
+    hash_duplicate_candidates(
+        computer,
+        fast_mode,
+        canonical_root,
+        files,
+        walk_failures,
+        false,
+    )
 }
 
 /// Parallel scan implementation using producer-consumer pattern
@@ -34,45 +58,59 @@ pub(crate) fn scan_parallel(
     canonical_root: &Path,
     _start_time: Instant,
 ) -> DedupScanResult {
-    let files = collect_files_jwalk(canonical_root)?;
-    println!("Found {} files to process", files.len());
-    hash_duplicate_candidates(&HashComputer::new(), fast_mode, files, true)
+    let (files, walk_failures) = collect_files_jwalk(canonical_root)?;
+    hash_duplicate_candidates(
+        &HashComputer::new(),
+        fast_mode,
+        canonical_root,
+        files,
+        walk_failures,
+        true,
+    )
 }
 
+/// Group `files`, found by walking the canonical directory `root`, by
+/// content.
 fn hash_duplicate_candidates(
     computer: &HashComputer,
     fast_mode: bool,
+    root: &Path,
     files: Vec<PathBuf>,
+    walk_failures: usize,
     parallel: bool,
 ) -> DedupScanResult {
-    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    let mut files_failed = 0;
+    let mut by_size: HashMap<u64, Vec<(PathBuf, FileId)>> = HashMap::new();
+    let mut files_failed = walk_failures;
     let mut files_scanned = 0;
     let mut total_bytes = 0_u64;
     for path in files {
-        match fs::metadata(&path) {
-            Ok(metadata) => {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
                 let size = metadata.len();
-                by_size.entry(size).or_default().push(path);
+                by_size
+                    .entry(size)
+                    .or_default()
+                    .push((path, file_id(&metadata)));
                 files_scanned += 1;
-                total_bytes += size;
+                total_bytes = total_bytes.saturating_add(size);
             }
-            Err(_) => files_failed += 1,
+            _ => files_failed += 1,
         }
     }
 
     let same_size: Vec<_> = by_size
         .into_iter()
-        .filter(|(_, paths)| paths.len() > 1)
-        .flat_map(|(size, paths)| paths.into_iter().map(move |path| (path, size)))
+        .filter(|(_, paths)| distinct_copies(paths.iter().map(|(_, id)| *id)) > 1)
+        .flat_map(|(size, paths)| paths.into_iter().map(move |(path, id)| (path, size, id)))
         .collect();
     let signatures: Vec<_> = if parallel {
         same_size
             .par_iter()
             .map_init(
                 || vec![0_u8; 64 * 1024],
-                |buffer, (path, size)| {
-                    prefix_signature(path, buffer).map(|signature| (path.clone(), *size, signature))
+                |buffer, (path, size, id)| {
+                    prefix_signature(root, path, buffer)
+                        .map(|signature| (path.clone(), *size, *id, signature))
                 },
             )
             .collect()
@@ -80,243 +118,222 @@ fn hash_duplicate_candidates(
         let mut buffer = vec![0_u8; 64 * 1024];
         same_size
             .iter()
-            .map(|(path, size)| {
-                prefix_signature(path, &mut buffer)
-                    .map(|signature| (path.clone(), *size, signature))
+            .map(|(path, size, id)| {
+                prefix_signature(root, path, &mut buffer)
+                    .map(|signature| (path.clone(), *size, *id, signature))
             })
             .collect()
     };
 
-    let mut by_prefix: HashMap<(u64, u64), Vec<PathBuf>> = HashMap::new();
+    let mut by_prefix: HashMap<(u64, u64), Vec<(PathBuf, FileId)>> = HashMap::new();
     for result in signatures {
         match result {
-            Ok((path, size, signature)) => {
-                by_prefix.entry((size, signature)).or_default().push(path);
+            Ok((path, size, id, signature)) => {
+                by_prefix
+                    .entry((size, signature))
+                    .or_default()
+                    .push((path, id));
             }
             Err(_) => files_failed += 1,
         }
     }
     let candidates: Vec<_> = by_prefix
         .into_iter()
-        .filter(|(_, paths)| paths.len() > 1)
-        .flat_map(|((size, _), paths)| paths.into_iter().map(move |path| (path, size)))
+        .filter(|(_, paths)| distinct_copies(paths.iter().map(|(_, id)| *id)) > 1)
+        .flat_map(|((size, _), paths)| paths.into_iter().map(move |(path, id)| (path, size, id)))
         .collect();
 
+    let hash =
+        |computer: &HashComputer, buffer: &mut [u8], (path, _, id): &(PathBuf, u64, FileId)| {
+            computer
+                .compute_hash_for_worker(root, path, "blake3", fast_mode, buffer)
+                .map(|(result, size)| (result.hash, path.clone(), size, *id))
+        };
     let hashes: Vec<_> = if parallel {
         candidates
             .par_iter()
             .map_init(
-                || (HashComputer::new(), vec![0_u8; 1024 * 1024]),
-                |(computer, buffer), (path, size)| {
-                    computer
-                        .compute_hash_for_worker(path, "blake3", fast_mode, *size, buffer)
-                        .map(|result| (result.hash, path.clone(), *size))
+                || {
+                    (
+                        HashComputer::new(),
+                        vec![0_u8; crate::hash::file::DEFAULT_BUFFER_SIZE],
+                    )
                 },
+                |(computer, buffer), candidate| hash(computer, buffer, candidate),
             )
             .collect()
     } else {
         let mut buffer = vec![0_u8; computer.buffer_size()];
         candidates
             .iter()
-            .map(|(path, size)| {
-                computer
-                    .compute_hash_for_worker(path, "blake3", fast_mode, *size, &mut buffer)
-                    .map(|result| (result.hash, path.clone(), *size))
-            })
+            .map(|candidate| hash(computer, &mut buffer, candidate))
             .collect()
     };
 
-    let mut hash_map: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
+    let mut hash_map: HashMap<String, Vec<HashedCandidate>> = HashMap::new();
     for result in hashes {
         match result {
-            Ok((hash, path, size)) => hash_map.entry(hash).or_default().push((path, size)),
-            Err(error) => {
-                eprintln!("Warning: Failed to hash duplicate candidate: {error}");
-                files_failed += 1;
-            }
+            Ok((hash, path, size, id)) => hash_map.entry(hash).or_default().push((path, size, id)),
+            Err(_) => files_failed += 1,
         }
     }
     Ok((hash_map, files_scanned, files_failed, total_bytes))
 }
 
-fn prefix_signature(path: &Path, buffer: &mut [u8]) -> std::io::Result<u64> {
-    let mut file = File::open(path)?;
-    let amount = file.read(buffer)?;
+/// Number of distinct copies of the data among paths with these identities.
+pub(crate) fn distinct_copies(ids: impl Iterator<Item = FileId>) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut unknown = 0;
+    for id in ids {
+        match id {
+            Some(id) => {
+                seen.insert(id);
+            }
+            None => unknown += 1,
+        }
+    }
+    seen.len() + unknown
+}
+
+/// Hash the first block of a file. The block is read completely, so equal
+/// files always produce equal signatures even if a read returns early.
+fn prefix_signature(root: &Path, path: &Path, buffer: &mut [u8]) -> std::io::Result<u64> {
+    let mut file =
+        crate::hash::io_strategy::open_regular(root, path, crate::hash::HashMode::Sampled)?;
+    let amount = read_full(&mut file, buffer)?;
     let mut hasher = DefaultHasher::new();
     hasher.write(&buffer[..amount]);
     Ok(hasher.finish())
 }
 
-fn collect_files_jwalk(root: &Path) -> Result<Vec<PathBuf>, HashUtilityError> {
+fn collect_files_jwalk(root: &Path) -> Result<(Vec<PathBuf>, usize), HashUtilityError> {
     let (sender, receiver) = crossbeam_channel::unbounded();
-    walk_directory_streaming(root, sender, Arc::new(Mutex::new(0)))?;
-    Ok(receiver.into_iter().collect())
+    let (_, failures) = walk(root, sender)?;
+    Ok((receiver.into_iter().collect(), failures))
 }
 
 /// Walk directory and send file paths to channel
+///
+/// Returns an error if `.hashignore` cannot be loaded or any part of the
+/// tree could not be listed, after sending every file that could be.
 pub fn walk_directory_streaming(
     root: &Path,
     sender: crossbeam_channel::Sender<PathBuf>,
     total_files_discovered: Arc<Mutex<usize>>,
 ) -> Result<(), HashUtilityError> {
-    // Load .hashignore patterns
-    let ignore_handler = match IgnoreHandler::new(root) {
-        Ok(handler) => Some(Arc::new(handler)),
-        Err(e) => {
-            eprintln!("Warning: Failed to load .hashignore: {}", e);
-            None
-        }
-    };
+    let (discovered, failures) = walk(root, sender)?;
+    *total_files_discovered
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) += discovered;
+    if failures > 0 {
+        return Err(HashUtilityError::VerificationFailed {
+            reason: format!("{failures} directory entries could not be read"),
+        });
+    }
+    Ok(())
+}
 
-    let mut walker = WalkDir::new(root)
+/// Send every regular file below `root` to `sender`. Returns the number of
+/// files sent and the number of entries that could not be read.
+fn walk(
+    root: &Path,
+    sender: crossbeam_channel::Sender<PathBuf>,
+) -> Result<(usize, usize), HashUtilityError> {
+    let ignore_handler = Arc::new(IgnoreHandler::new(root)?);
+
+    let handler = Arc::clone(&ignore_handler);
+    let prune_root = root.to_path_buf();
+    let walker = WalkDir::new(root)
         .parallelism(jwalk::Parallelism::RayonNewPool(0))
         .skip_hidden(false)
-        .follow_links(false);
-    if let Some(handler) = ignore_handler.clone() {
-        let root = root.to_path_buf();
-        walker = walker.process_read_dir(move |_depth, _dir, _state, children| {
+        .follow_links(false)
+        .process_read_dir(move |_depth, _dir, _state, children| {
             for child_result in children.iter_mut() {
                 let Ok(child) = child_result else {
                     continue;
                 };
-                if !child.file_type.is_dir() {
-                    continue;
-                }
-                let child_path = child.path();
-                if child_path
-                    .strip_prefix(&root)
-                    .is_ok_and(|relative| handler.should_ignore(relative, true))
+                if child.file_type.is_dir()
+                    && child
+                        .path()
+                        .strip_prefix(&prune_root)
+                        .is_ok_and(|relative| handler.should_ignore(relative, true))
                 {
                     child.read_children = None;
                 }
             }
         });
-    }
 
-    let mut discovered = 0_usize;
+    let mut failures = 0;
+    let mut sent = 0;
     for entry_result in walker {
         match entry_result {
             Ok(entry) => {
-                let path = entry.path();
-
                 // Only process regular files
                 if !entry.file_type().is_file() {
                     continue;
                 }
-
-                // Check if this path should be ignored
-                if let Some(ref handler) = ignore_handler
-                    && let Ok(rel_path) = path.strip_prefix(root)
-                    && handler.should_ignore(rel_path, false)
+                let path = entry.path();
+                if path
+                    .strip_prefix(root)
+                    .is_ok_and(|relative| ignore_handler.should_ignore(relative, false))
                 {
                     continue;
                 }
-
-                // Send file path to channel
                 if sender.send(path).is_err() {
                     break;
                 }
-
-                // Track total files discovered
-                discovered += 1;
+                sent += 1;
             }
-            Err(e) => {
-                eprintln!("Warning: Error walking directory: {}", e);
-            }
+            Err(_) => failures += 1,
         }
     }
-
-    *total_files_discovered.lock().unwrap() += discovered;
-
-    Ok(())
+    Ok((sent, failures))
 }
 
-/// Recursively collect all regular files in a directory tree
-pub(crate) fn collect_files(root: &Path) -> Result<Vec<PathBuf>, HashUtilityError> {
+/// Recursively collect all regular files in a directory tree, returning the
+/// files and the number of entries that could not be read.
+pub(crate) fn collect_files(root: &Path) -> Result<(Vec<PathBuf>, usize), HashUtilityError> {
+    let ignore_handler = IgnoreHandler::new(root)?;
     let mut files = Vec::new();
-
-    // Load .hashignore patterns
-    let ignore_handler = match IgnoreHandler::new(root) {
-        Ok(handler) => Some(handler),
-        Err(e) => {
-            eprintln!("Warning: Failed to load .hashignore: {}", e);
-            None
-        }
-    };
-
-    collect_files_recursive(root, root, &mut files, ignore_handler.as_ref())?;
-    Ok(files)
+    let mut failures = 0;
+    collect_files_recursive(root, root, &mut files, &ignore_handler, &mut failures);
+    files.sort();
+    Ok((files, failures))
 }
 
-/// Helper function for recursive file collection
-pub(crate) fn collect_files_recursive(
+fn collect_files_recursive(
     root: &Path,
     dir: &Path,
     files: &mut Vec<PathBuf>,
-    ignore_handler: Option<&IgnoreHandler>,
-) -> Result<(), HashUtilityError> {
-    // Check if path exists and is accessible
-    if !dir.exists() {
-        return Err(HashUtilityError::DirectoryNotFound {
-            path: dir.to_path_buf(),
-        });
-    }
-
-    // Read directory entries
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            eprintln!("Warning: Cannot read directory {}: {}", dir.display(), e);
-            return Ok(());
-        }
+    ignore_handler: &IgnoreHandler,
+    failures: &mut usize,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        *failures += 1;
+        return;
     };
-
-    // Process each entry
     for entry_result in entries {
-        let entry = match entry_result {
-            Ok(entry) => entry,
-            Err(e) => {
-                eprintln!("Warning: Cannot read directory entry: {}", e);
-                continue;
-            }
+        let Ok(entry) = entry_result else {
+            *failures += 1;
+            continue;
         };
-
         let path = entry.path();
-
-        // Get metadata
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(e) => {
-                eprintln!(
-                    "Warning: Cannot read metadata for {}: {}",
-                    path.display(),
-                    e
-                );
-                continue;
-            }
+        // The entry's own type: symbolic links are not followed.
+        let Ok(file_type) = entry.file_type() else {
+            *failures += 1;
+            continue;
         };
-
-        let is_dir = metadata.is_dir();
-
-        // Check if this path should be ignored
-        if let Some(handler) = ignore_handler
-            && let Ok(rel_path) = path.strip_prefix(root)
-            && handler.should_ignore(rel_path, is_dir)
+        let is_dir = file_type.is_dir();
+        if path
+            .strip_prefix(root)
+            .is_ok_and(|relative| ignore_handler.should_ignore(relative, is_dir))
         {
             continue;
         }
-
-        if metadata.is_file() {
+        if file_type.is_file() {
             files.push(path);
-        } else if is_dir && let Err(e) = collect_files_recursive(root, &path, files, ignore_handler)
-        {
-            eprintln!(
-                "Warning: Error processing directory {}: {}",
-                path.display(),
-                e
-            );
+        } else if is_dir {
+            collect_files_recursive(root, &path, files, ignore_handler, failures);
         }
     }
-
-    Ok(())
 }

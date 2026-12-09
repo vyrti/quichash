@@ -136,6 +136,11 @@ quichash scan -d "data/*/hashes" -a sha256 -b output       # Creates output.qh
 quichash verify -b "*.qh" -d "data/*" --json               # Multiple databases/dirs
 ```
 
+When `scan` matches several directories, it writes one database whose paths
+are relative to the directories' closest common parent (`data` above, so rows
+read `a/hashes/...`, `b/hashes/...`). Verify that database against that
+parent directory: `quichash verify -b output.qh -d data`.
+
 ### Hash Text or Stdin
 # Custom algorithm
 quichash myfile.txt -a sha256
@@ -190,6 +195,19 @@ quichash verify -b hashes.qh -d /path/to/dir --json               # JSON output
 quichash verify -b checks.md5 -d /path/to/dir                     # GNU/generic checksum rows
 quichash verify -b checks.blake3.zst -d /path/to/dir              # Compressed checksum file
 ```
+
+`verify` exits with status 0 only when every file matches. Changed, missing,
+or new files, files that cannot be read, and malformed database lines are
+reported and give exit status 1, as do errors such as a missing database, so
+scripts can rely on the status. `scan` also exits with status 1 if any file
+could not be hashed; it still writes the database, lists the failures on
+stderr, and the database is then incomplete.
+
+Databases and reports are written to a temporary file and moved into place
+when complete, so an interrupted or failed run never truncates an existing
+file. On Unix the directory is synced after the move, so a completed database
+also survives a power loss. Writing a report over one of its own inputs is
+refused.
 
 Verification accepts strict two-column checksum files in GNU text
 (`hash  path`), GNU binary (`hash *path`), or generic whitespace-separated
@@ -360,6 +378,13 @@ Example: if you scan `/path/to/dir`, QuicHash reads `/path/to/dir/.hashignore`
 if present, then continues checking `/path/to/.hashignore`, `/path/.hashignore`,
 and so on up the directory tree.
 
+As in Git, patterns containing a slash are relative to the directory holding
+that `.hashignore`, and a file closer to the scanned directory takes
+precedence over one further up (so `!keep.log` in `/path/to/dir/.hashignore`
+overrides `*.log` in `/path/.hashignore`). An unreadable `.hashignore` or an
+invalid pattern stops the scan with an error instead of silently hashing files
+that should have been excluded.
+
 ```bash
 cat > /path/to/dir/.hashignore << 'EOF'
 *.log
@@ -391,12 +416,23 @@ unchanged.
 ```
 
 **Hashdeep**: CSV format with file size, compatible with hashdeep tool.
-Like hashdeep, file names are written as their raw bytes.
+Like hashdeep, file names are written as their raw bytes. A name containing a
+line break cannot be represented in this format; `scan` skips such a file and
+reports it (use the QuicHash format to record it).
 
-**JSON**: Structured output for automation
+**JSON**: Structured output for automation. Paths that are not valid UTF-8
+are written with `\xHH` escapes for the invalid bytes.
+
+**XXH3 digests** use xxHash's canonical big-endian byte order, matching
+`xxhsum` and other xxHash tools. Databases containing `xxh3` or `xxh128`
+digests created by QuicHash 0.2.1 or earlier stored the bytes reversed; scan
+those directories again to replace them.
 
 **Two-column checksums**: verification-only input such as `.md5`, `.sha256`,
 or `.blake3`; both GNU markers and generic whitespace separators are accepted.
+File names are read as bytes, and the GNU escapes `\\`, `\n`, and `\r` are
+decoded. The single-algorithm output of `quichash FILE` escapes file names
+the same way, so a name containing a line break cannot split a line.
 
 New scan paths are normalized by format: `-b hashes`, `hashes.txt`, or
 `hashes.db` create `hashes.qh`; `--compress` creates `hashes.qh.zst`; and
@@ -517,7 +553,10 @@ quichash verify -b "*.qh" -d "data/*"             # All .qh files against all da
 - Patterns are expanded by the shell or the application
 - If no files match, an error is displayed
 - Multiple matches are processed in sorted order
-- For scan/verify with multiple directories, results are aggregated
+- For scan with multiple directories, one database is written with paths
+  relative to the directories' common parent
+- For verify with multiple databases or directories, every pair is verified
+  and the results are aggregated
 
 ## Troubleshooting
 

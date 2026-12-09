@@ -127,8 +127,13 @@ assert_eq!(digests.len(), 1);
 ```
 
 [`hash_file`] hashes an entire file. With `blake3`, `parallel`, and `mmap`
-enabled, a single BLAKE3 file hash uses the optimized memory-mapped path when
-possible. [`hash_file_mode`] additionally accepts [`HashMode`].
+enabled, a BLAKE3 hash of a file of 16 MiB or more is computed on Rayon's pool
+from a memory map. Truncating that file while it is hashed can terminate the
+process with `SIGBUS` on Unix, as with `b3sum`; other algorithms and the folder
+APIs read files instead. A file whose size, modification time, or
+status-change time changes while it is read gives
+`HashUtilityError::FileChanged`. [`hash_file_mode`] additionally accepts
+[`HashMode`].
 
 ```no_run
 use std::path::Path;
@@ -181,6 +186,12 @@ Folder APIs require the `filesystem` feature. `scan_folder` recursively
 hashes regular files, does not follow symbolic links, includes hidden files,
 and optionally applies `.hashignore` patterns. Paths stored in the manifest are
 relative to the supplied root.
+
+Files found by a walk are opened without following a symbolic link in any
+directory below the root (`openat2` on Linux, `O_NOFOLLOW_ANY` on macOS, one
+`openat` per component elsewhere), so a directory replaced by a link while the
+folder is scanned or verified cannot redirect a read outside it. On Windows
+only the file itself is checked for a reparse point.
 
 ```no_run
 use std::path::Path;

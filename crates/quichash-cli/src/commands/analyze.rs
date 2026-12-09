@@ -2,6 +2,8 @@ use std::path::Path;
 
 use quichash_core::analyze::AnalyzeEngine;
 use quichash_core::error::HashUtilityError;
+use quichash_core::output::{ensure_not_input, write_atomic};
+use quichash_core::path_utils::display_path;
 
 /// Handle the analyze command: analyze a hash database and display statistics
 pub fn handle_analyze_command(
@@ -9,6 +11,10 @@ pub fn handle_analyze_command(
     json: bool,
     output: Option<&Path>,
 ) -> Result<(), HashUtilityError> {
+    if let Some(output_path) = output {
+        ensure_not_input(output_path, &[database])?;
+    }
+
     // Create analyze engine and run analysis
     let engine = AnalyzeEngine::new();
     let report = engine.analyze(database)?;
@@ -26,20 +32,18 @@ pub fn handle_analyze_command(
 
     // Write to output destination
     if let Some(output_path) = output {
-        // Write to file
-        std::fs::write(output_path, output_content).map_err(|e| {
-            HashUtilityError::from_io_error(e, "writing output", Some(output_path.to_path_buf()))
-        })?;
+        // Write to file, replacing it only once complete
+        write_atomic(output_path, output_content.as_bytes())?;
 
         // Display summary to stdout
-        println!("Analysis report written to: {}", output_path.display());
-        println!("\nSummary:");
-        println!("  Total files:        {}", report.stats.total_files);
-        println!("  Unique hashes:      {}", report.stats.unique_hashes);
-        println!("  Duplicate groups:   {}", report.stats.duplicate_groups);
-        println!("  Duplicate files:    {}", report.stats.duplicate_files);
+        outln!("Analysis report written to: {}", display_path(output_path));
+        outln!("\nSummary:");
+        outln!("  Total files:        {}", report.stats.total_files);
+        outln!("  Unique hashes:      {}", report.stats.unique_hashes);
+        outln!("  Duplicate groups:   {}", report.stats.duplicate_groups);
+        outln!("  Duplicate files:    {}", report.stats.duplicate_files);
         if let Some(savings) = report.stats.potential_savings {
-            println!(
+            outln!(
                 "  Potential savings:  {} ({:.2} MB)",
                 savings,
                 savings as f64 / 1_048_576.0
@@ -47,7 +51,7 @@ pub fn handle_analyze_command(
         }
     } else {
         // Write to stdout
-        print!("{}", output_content);
+        out!("{}", output_content);
     }
 
     Ok(())

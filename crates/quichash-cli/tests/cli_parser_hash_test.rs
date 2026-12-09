@@ -8,7 +8,7 @@ fn test_parse_hash_command() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["sha256"]);
     assert_eq!(cli.output, None);
     assert!(!cli.fast);
@@ -21,7 +21,7 @@ fn test_parse_hash_command_multiple_algorithms() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["sha256", "md5"]);
     assert_eq!(cli.output, None);
     assert!(!cli.fast);
@@ -33,7 +33,7 @@ fn test_parse_hash_command_with_output() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["sha256"]);
     assert_eq!(cli.output, Some(PathBuf::from("output.txt")));
     assert!(!cli.fast);
@@ -45,7 +45,7 @@ fn test_parse_hash_command_long_flags() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["sha256"]);
     assert!(!cli.fast);
 }
@@ -56,7 +56,7 @@ fn test_parse_hash_command_with_fast_mode() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["sha256"]);
     assert_eq!(cli.output, None);
     assert!(cli.fast);
@@ -68,7 +68,7 @@ fn test_parse_hash_command_with_fast_mode_long_flag() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["blake3"]); // default
     assert_eq!(cli.output, None);
     assert!(cli.fast);
@@ -80,7 +80,7 @@ fn test_parse_hash_command_with_fast_and_multiple_algorithms() {
     let cli = Cli::try_parse_from(args).unwrap();
 
     assert_eq!(cli.command, None);
-    assert_eq!(cli.file, Some("test.txt".to_string()));
+    assert_eq!(cli.file.as_deref(), Some(std::ffi::OsStr::new("test.txt")));
     assert_eq!(cli.algorithms, vec!["sha256", "md5"]);
     assert_eq!(cli.output, None);
     assert!(cli.fast);

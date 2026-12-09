@@ -93,6 +93,16 @@ quichash list
 | benchmark | `-s, --size <MB>` | Data size (default: 100) |
 | | `--json` | JSON output |
 
+## Exit Status
+
+| Status | Meaning |
+|--------|---------|
+| 0 | Success; for `verify`, every file matched |
+| 1 | An error, or `verify` found changed, missing, new, or unreadable files or malformed database lines, or `scan` could not hash some files |
+
+Closing the output early (for example `quichash list | head -1`) ends the
+program quietly with status 0.
+
 ## License
 
 Dual-licensed under MIT or Apache-2.0.

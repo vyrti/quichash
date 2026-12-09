@@ -44,5 +44,6 @@ pub struct HashResult {
     /// Lowercase hexadecimal digest.
     pub hash: String, // hex-encoded
     /// Source path, or a synthetic marker such as `<text>` or `<stdin>`.
+    #[serde(serialize_with = "crate::path_utils::serialize_path")]
     pub file_path: PathBuf,
 }

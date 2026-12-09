@@ -290,6 +290,19 @@ impl Hasher for Blake3Wrapper {
     }
 }
 
+/// Encode an XXH3-64 value in xxHash's canonical (big-endian) byte order, the
+/// representation printed by `xxhsum` and other xxHash implementations.
+#[cfg(feature = "xxhash")]
+fn canonical_xxh3(value: u64) -> Vec<u8> {
+    value.to_be_bytes().to_vec()
+}
+
+/// Encode an XXH3-128 value in xxHash's canonical (big-endian) byte order.
+#[cfg(feature = "xxhash")]
+fn canonical_xxh128(value: u128) -> Vec<u8> {
+    value.to_be_bytes().to_vec()
+}
+
 /// Streaming XXH3-64 implementation used by the compatibility registry.
 #[cfg(feature = "xxhash")]
 pub struct Xxh3Wrapper(pub(crate) Xxh3Hasher);
@@ -301,7 +314,7 @@ impl Hasher for Xxh3Wrapper {
     }
 
     fn finalize(self: Box<Self>) -> Vec<u8> {
-        self.0.digest().to_le_bytes().to_vec()
+        canonical_xxh3(self.0.digest())
     }
 
     fn output_size(&self) -> usize {
@@ -320,7 +333,7 @@ impl Hasher for Xxh128Wrapper {
     }
 
     fn finalize(self: Box<Self>) -> Vec<u8> {
-        self.0.digest128().to_le_bytes().to_vec()
+        canonical_xxh128(self.0.digest128())
     }
 
     fn output_size(&self) -> usize {
@@ -473,9 +486,9 @@ impl HasherState {
             #[cfg(feature = "blake3")]
             Self::Blake3(hasher) => hasher.finalize().as_bytes().to_vec(),
             #[cfg(feature = "xxhash")]
-            Self::Xxh3(hasher) => hasher.digest().to_le_bytes().to_vec(),
+            Self::Xxh3(hasher) => canonical_xxh3(hasher.digest()),
             #[cfg(feature = "xxhash")]
-            Self::Xxh128(hasher) => hasher.digest128().to_le_bytes().to_vec(),
+            Self::Xxh128(hasher) => canonical_xxh128(hasher.digest128()),
         }
     }
 }
@@ -505,6 +518,28 @@ impl HasherSet {
         }
     }
 
+    /// Whether one of the hashers computes `algorithm`.
+    #[cfg(all(feature = "blake3", feature = "parallel", feature = "mmap"))]
+    pub(crate) fn contains(&self, algorithm: Algorithm) -> bool {
+        self.hashers
+            .iter()
+            .any(|(candidate, _)| *candidate == algorithm)
+    }
+
+    /// Like [`Self::update`], but BLAKE3 hashes a large chunk on Rayon's pool.
+    #[cfg(all(feature = "blake3", feature = "parallel", feature = "mmap"))]
+    pub(crate) fn update_rayon(&mut self, data: &[u8]) {
+        for (_, hasher) in &mut self.hashers {
+            #[allow(unreachable_patterns)]
+            match hasher {
+                HasherState::Blake3(blake3) => {
+                    blake3.update_rayon(data);
+                }
+                other => other.update(data),
+            }
+        }
+    }
+
     /// Consume the set and return its digests in requested order.
     pub fn finalize(self) -> Vec<DigestValue> {
         self.hashers
@@ -526,4 +561,50 @@ pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
         output.push(HEX[(byte & 0x0f) as usize] as char);
     }
     output
+}
+
+#[cfg(all(test, feature = "xxhash"))]
+mod tests {
+    use super::*;
+
+    fn hex(algorithm: Algorithm, data: &[u8]) -> String {
+        let mut set = HasherSet::new(&[algorithm]).unwrap();
+        set.update(data);
+        set.finalize().remove(0).to_hex()
+    }
+
+    fn boxed_hex(mut hasher: Box<dyn Hasher>, data: &[u8]) -> String {
+        hasher.update(data);
+        bytes_to_hex(&hasher.finalize())
+    }
+
+    #[test]
+    fn xxh3_digests_use_the_canonical_byte_order() {
+        // Reference values printed by `xxhsum -H3` and `xxhsum -H2`.
+        assert_eq!(hex(Algorithm::Xxh3, b""), "2d06800538d394c2");
+        assert_eq!(
+            hex(Algorithm::Xxh128, b""),
+            "99aa06d3014798d86001c324468d497f"
+        );
+        let data = b"The quick brown fox jumps over the lazy dog";
+        assert_eq!(
+            hex(Algorithm::Xxh3, data),
+            format!("{:016x}", xxhash_rust::xxh3::xxh3_64(data))
+        );
+        assert_eq!(
+            hex(Algorithm::Xxh128, data),
+            format!("{:032x}", xxhash_rust::xxh3::xxh3_128(data))
+        );
+    }
+
+    #[test]
+    fn registry_and_hasher_set_agree_on_xxh3() {
+        let data = b"abc";
+        for algorithm in [Algorithm::Xxh3, Algorithm::Xxh128] {
+            assert_eq!(
+                boxed_hex(algorithm.hasher().unwrap(), data),
+                hex(algorithm, data)
+            );
+        }
+    }
 }

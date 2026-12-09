@@ -34,6 +34,7 @@ fn test_analyze_report_to_plain_text() {
             file_size: Some(1024 * 1024 * 2),
             wasted_space: Some(1024 * 1024 * 2),
         }],
+        issues: Vec::new(),
     };
 
     let text = report.to_plain_text();
@@ -69,6 +70,7 @@ fn test_analyze_report_to_json() {
             file_size: None,
             wasted_space: None,
         }],
+        issues: Vec::new(),
     };
 
     let json = report.to_json().unwrap();

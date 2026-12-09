@@ -6,7 +6,7 @@ pub fn handle_version_command() -> Result<(), HashUtilityError> {
     const VERSION: &str = env!("CARGO_PKG_VERSION");
 
     // Display version in the format: quichash v{version}
-    println!("quichash v{}", VERSION);
+    outln!("quichash v{}", VERSION);
 
     Ok(())
 }
